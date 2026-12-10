@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Orion</string>
+    <string name="brand_subtitle">ARTEMIS-INSPIRED AI OPERATING ENVIRONMENT</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_agent">Agent</string>
+    <string name="nav_models">Models</string>
+    <string name="nav_vision">Vision</string>
+    <string name="nav_memory">Memory</string>
+    <string name="nav_settings">Settings</string>
+    <string name="firebase_disabled_notice">Built-in Gemini cloud inference requires Firebase AI Logic (declined during setup). Responses use Orion Local Diagnostic Mode, or connect any custom REST/Ollama/vLLM/OpenAI/Claude endpoint in Models.</string>
+    <string name="composer_placeholder">Ask Orion or dispatch an autonomous task…</string>
+    <string name="send_message">Send message</string>
+    <string name="voice_input">Voice input</string>
+    <string name="attach_screen">Attach screenshot or image</string>
+    <string name="launch_floating_orb">Launch Floating Orion Overlay</string>
+    <string name="stop_floating_orb">Close Floating Orion Overlay</string>
+    <string name="profile_flash_title">FLASH PROFILE</string>
+    <string name="profile_flash_desc">Fast reactive planning, minimal latency, single-pass bounded retry execution.</string>
+    <string name="profile_pro_title">PRO PROFILE</string>
+    <string name="profile_pro_desc">Deep multi-step decomposition, intermediate verification, checkpoints &amp; recovery reports.</string>
+    <string name="vision_start_capture">Start Live Screen Perception (MediaProjection)</string>
+    <string name="vision_stop_capture">Stop Live Screen Capture</string>
+    <string name="vision_pick_image">Import Screenshot / Photo for ML Kit OCR</string>
+    <string name="memory_export_json">Export Memory Vault (JSON)</string>
+    <string name="memory_clear_all">Purge Selected Memory Records</string>
+</resources>

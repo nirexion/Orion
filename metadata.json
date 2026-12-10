@@ -1,0 +1,6 @@
+{
+  "name": "Orion",
+  "description": "Native Android multi-model AI agent, Artemis-inspired execution runtime, live screen perception, voice assistant, and floating overlay workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
