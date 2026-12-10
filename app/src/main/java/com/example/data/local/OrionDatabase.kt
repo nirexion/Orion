@@ -35,6 +35,12 @@ interface OrionDao {
     @Query("DELETE FROM chat_messages WHERE conversationId = :conversationId")
     suspend fun deleteMessagesForConversation(conversationId: Long)
 
+    @Query("DELETE FROM conversations")
+    suspend fun clearAllConversations()
+
+    @Query("DELETE FROM chat_messages")
+    suspend fun clearAllChatMessages()
+
     // Chat Messages
     @Query("SELECT * FROM chat_messages WHERE conversationId = :conversationId ORDER BY timestamp ASC")
     fun observeMessages(conversationId: Long): Flow<List<ChatMessageEntity>>
@@ -160,17 +166,21 @@ abstract class OrionDatabase : RoomDatabase() {
         }
 
         private suspend fun seedInitialDataIfNeeded(dao: OrionDao) {
+            // Enforce AI-Provider-Only Chat History Policy: purge any local DB chat rows on startup
+            dao.clearAllChatMessages()
+            dao.clearAllConversations()
+
             val existingFacts = dao.getAllMemoryFactsSnapshot()
             if (existingFacts.isNotEmpty()) return
 
             val now = System.currentTimeMillis()
 
-            // Seed Model-Linked Memory Facts (Gemini, Claude, ChatGPT, Local Ollama)
+            // Seed Model-Linked Operating Directives (Gemini, Claude, ChatGPT)
             dao.insertMemoryFact(
                 MemoryFactEntity(
                     category = "MODEL_LINKED",
-                    title = "Execution Profile Preference",
-                    content = "Prefer PRO execution profile with intermediate OCR verification when performing multi-step system settings or browser research workflows.",
+                    title = "AI-Provider-Only Chat History Policy",
+                    content = "Conversation history is stored strictly in connected AI model sessions (Gemini, Claude, ChatGPT) with zero local database chat persistence.",
                     linkedModelId = "gemini-4-hydrogen",
                     linkedProviderId = "GEMINI",
                     isPinned = true,
@@ -180,8 +190,8 @@ abstract class OrionDatabase : RoomDatabase() {
             dao.insertMemoryFact(
                 MemoryFactEntity(
                     category = "WORKFLOW",
-                    title = "Structured Action Safety Policy",
-                    content = "Auto-execute read-only intents (OPEN_URL, WEB_SEARCH, CLIPBOARD_COPY) and require explicit user confirmation for external sharing or system alarm mutations.",
+                    title = "Overlay Mobile OS Operator Deck",
+                    content = "Floating overlay provides direct hardware toggles (Torch, Volume, Wi-Fi/BT), app launchers, clipboard AI command runner, and model switching over Gemini, Claude, and ChatGPT.",
                     linkedModelId = "claude-3-5-sonnet-latest",
                     linkedProviderId = "ANTHROPIC",
                     isPinned = true,
@@ -191,45 +201,12 @@ abstract class OrionDatabase : RoomDatabase() {
             dao.insertMemoryFact(
                 MemoryFactEntity(
                     category = "PREFERENCE",
-                    title = "Multi-Model Synthesis Context",
-                    content = "Maintain shared conversation memory across connected Gemini, Claude, and ChatGPT models so switching providers preserves task context.",
+                    title = "Multi-Model Mobile OS Bridge",
+                    content = "Allow Gemini, Claude, and ChatGPT to execute all 20 Android OS actions via natural language or the overlay operator deck.",
                     linkedModelId = "gpt-4o",
                     linkedProviderId = "OPENAI",
                     isPinned = false,
                     createdAt = now - 1200_000L
-                )
-            )
-
-            // Seed Initial Conversation
-            val convId = dao.insertConversation(
-                ConversationEntity(
-                    title = "Artemis Architecture & Device Perception Briefing",
-                    modelId = "gemini-4-hydrogen",
-                    providerId = "GEMINI",
-                    updatedAt = now - 600_000L,
-                    messageCount = 2
-                )
-            )
-            dao.insertMessage(
-                ChatMessageEntity(
-                    conversationId = convId,
-                    role = "USER",
-                    content = "Summarize how Orion's 12-component Artemis runtime separates AI reasoning from Android device actions.",
-                    modelId = "gemini-4-hydrogen",
-                    providerId = "GEMINI",
-                    timestamp = now - 610_000L
-                )
-            )
-            dao.insertMessage(
-                ChatMessageEntity(
-                    conversationId = convId,
-                    role = "ASSISTANT",
-                    content = "Orion enforces a strict zero-trust boundary between neural planning and Android OS execution:\n\n1. Intent & Task Planners decompose your goal into a validated JSON Action Schema (`OPEN_APP`, `OPEN_URL`, `WEB_SEARCH`, `SHARE_CONTENT`, `SET_TIMER`, `ANALYZE_SCREEN`).\n2. Permission Evaluator & Safety Gate verify manifest capabilities and pause for user approval on sensitive actions.\n3. Screen Observer & Verification Engine capture supporting evidence and prevent infinite action loops.",
-                    modelId = "gemini-4-hydrogen",
-                    providerId = "GEMINI",
-                    latencyMs = 310L,
-                    isSamplePlaceholder = true,
-                    timestamp = now - 600_000L
                 )
             )
 

@@ -1,39 +1,123 @@
-name: Orion Android CI Build
+name: Orion Android APK Build (Debug & Release)
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches:
+      - main
+      - master
+      - "feature/**"
+      - "release/**"
   pull_request:
-    branches: [ "main", "master" ]
+    branches:
+      - main
+      - master
   workflow_dispatch:
+    inputs:
+      build_profile:
+        description: "APK Build Target (both, debug-only, release-only)"
+        required: false
+        default: "both"
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
-    name: Assemble Debug APK & Run Unit Tests
+  build-orion-apks:
+    name: Test & Build Orion Debug + Release APKs
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
-          cache: 'gradle'
+          distribution: "temurin"
+          java-version: "17"
 
-      - name: Grant Execute Permission for Gradlew
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Configure Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle Wrapper Executable
         run: chmod +x gradlew
 
-      - name: Run Unit & Robolectric Tests
+      - name: Provision Debug Keystore (if not present)
+        run: |
+          if [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Provision Release Keystore (from GitHub Secrets or CI Ephemeral Key)
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$UPLOAD_KEYSTORE_BASE64" ]; then
+            echo "$UPLOAD_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> $GITHUB_ENV
+          else
+            echo "No UPLOAD_KEYSTORE_BASE64 secret configured; generating installable CI release signing key..."
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -storepass orionrelease123 \
+              -alias upload \
+              -keypass orionrelease123 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Project Orion AI Agent,OU=Mobile OS,O=Nirexion,C=US"
+            echo "STORE_PASSWORD=orionrelease123" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=orionrelease123" >> $GITHUB_ENV
+          fi
+          echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> $GITHUB_ENV
+
+      - name: Run JVM Unit & Robolectric Tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
+      - name: Build Debug APK (com.nirexion.orion)
+        if: ${{ github.event.inputs.build_profile != 'release-only' }}
         run: ./gradlew :app:assembleDebug --stacktrace
 
+      - name: Build Signed Release APK (com.nirexion.orion)
+        if: ${{ github.event.inputs.build_profile != 'debug-only' }}
+        run: ./gradlew :app:assembleRelease --stacktrace
+
       - name: Upload Orion Debug APK Artifact
+        if: ${{ github.event.inputs.build_profile != 'release-only' }}
         uses: actions/upload-artifact@v4
         with:
           name: orion-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Orion Signed Release APK Artifact
+        if: ${{ github.event.inputs.build_profile != 'debug-only' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: orion-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK Build Summary
+        run: |
+          echo "## Project ORION — Android APK Build Summary" >> $GITHUB_STEP_SUMMARY
+          echo "- **Package Name:** \`com.nirexion.orion\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **Minimum SDK:** API 26 (Android 8.0) | **Target SDK:** API 36" >> $GITHUB_STEP_SUMMARY
+          echo "- **Chat History Policy:** AI Provider History Only (Zero Local DB Chat Storage)" >> $GITHUB_STEP_SUMMARY
+          echo "- **Download Artifacts:** Scroll to the bottom of this workflow run to download \`orion-debug-apk\` and \`orion-release-apk\`." >> $GITHUB_STEP_SUMMARY

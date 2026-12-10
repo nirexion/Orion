@@ -22,7 +22,9 @@ import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.example.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,10 +35,13 @@ import kotlin.math.abs
 data class OverlayBridgeState(
     val isRunning: Boolean = false,
     val isExpanded: Boolean = false,
+    val selectedModelId: String = "gemini-4-hydrogen",
     val selectedModelDisplay: String = "Gemini 4 Hydrogen",
+    val activeProviderId: String = "GEMINI",
     val activeProfile: String = "PRO",
+    val chatHistoryPolicyLabel: String = "AI Provider History Only (Zero Local DB Chat)",
     val taskStatusText: String = "Agent Runtime Standby",
-    val lastMiniChatReply: String = "Tap or type to dispatch a quick message or Artemis task."
+    val lastMiniChatReply: String = "Select an AI brain, run a copied AI command, or tap any Mobile OS control below."
 )
 
 object OrionOverlayBus {
@@ -44,6 +49,10 @@ object OrionOverlayBus {
     val state: StateFlow<OverlayBridgeState> = _state.asStateFlow()
 
     var onQuickPromptSubmitted: ((String) -> Unit)? = null
+    var onSelectModelRequested: ((String) -> Unit)? = null
+    var onLaunchOfficialAiAppRequested: ((String) -> Unit)? = null
+    var onRunClipboardCommandRequested: (() -> Unit)? = null
+    var onQuickMobileOsActionRequested: ((String) -> Unit)? = null
     var onPauseResumeRequested: (() -> Unit)? = null
     var onCancelTaskRequested: (() -> Unit)? = null
     var onVoiceToggleRequested: (() -> Unit)? = null
@@ -54,12 +63,15 @@ object OrionOverlayBus {
 }
 
 /**
- * Movable Floating Orion Assistant using Android WindowManager & TYPE_APPLICATION_OVERLAY (Section 4).
+ * Movable Floating Orion Mobile OS Operator Overlay using Android WindowManager & TYPE_APPLICATION_OVERLAY.
  * - Requires explicit SYSTEM_ALERT_WINDOW permission
  * - Collapsed mode: draggable glowing Orion orb with task activity indicator
- * - Expanded mode: translucent glass mini-chat with message input, voice trigger, model badge,
- *   task progress, pause/cancel controls, and full-screen Orion launch
- * - Explicitly notes that overlay mode does not record screen without MediaProjection consent
+ * - Expanded mode: Full Mobile OS Operator Deck with:
+ *   1. Instant AI Model Switcher (Gemini, Claude, ChatGPT) & Official AI App Companion Launchers
+ *   2. Clipboard AI Command Runner (executes mobile commands copied from Gemini, Claude, or ChatGPT)
+ *   3. Hardware toggles (Flashlight Torch ON/OFF, Volume Up/Down, Wi-Fi/BT panels, Battery/RAM telemetry)
+ *   4. App Launcher, Phone Dialer, SMS, Alarm, Timer, Maps Navigation, Camera & Screen OCR
+ *   5. Live prompt/voice input bar with zero local database chat history storage
  */
 class OrionOverlayService : Service() {
 
@@ -71,6 +83,7 @@ class OrionOverlayService : Service() {
     private var pulseAnimator: ValueAnimator? = null
 
     private var modelBadgeView: TextView? = null
+    private var historyPolicyBadgeView: TextView? = null
     private var taskProgressView: TextView? = null
     private var miniReplyView: TextView? = null
 
@@ -123,16 +136,16 @@ class OrionOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(16)
-            y = dp(180)
+            x = dp(12)
+            y = dp(120)
         }
         layoutParams = params
 
         val container = FrameLayout(this)
 
-        // 1. Collapsed Floating Orion Orb (62dp)
+        // 1. Collapsed Floating Orion Orb (64dp)
         val orbFrame = FrameLayout(this).apply {
-            val sizePx = dp(62)
+            val sizePx = dp(64)
             layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
@@ -149,7 +162,7 @@ class OrionOverlayService : Service() {
         }
 
         val orbLabel = TextView(this).apply {
-            text = "ORION"
+            text = "ORION\nOS"
             setTextColor(Color.parseColor("#FFF3F7FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             typeface = Typeface.DEFAULT_BOLD
@@ -216,30 +229,31 @@ class OrionOverlayService : Service() {
         }
         collapsedOrbView = orbFrame
 
-        // 2. Expanded Translucent Glass Mini-Chat Card
+        // 2. Expanded Translucent Glass Mobile OS Operator Deck Card
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(
-                    Color.parseColor("#F2080D18"),
-                    Color.parseColor("#F2101A2B")
+                    Color.parseColor("#F5080D18"),
+                    Color.parseColor("#F5101A2B")
                 )
             ).apply {
                 cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#5577D7FF"))
+                setStroke(dp(1), Color.parseColor("#6677D7FF"))
             }
-            layoutParams = FrameLayout.LayoutParams(dp(310), FrameLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = FrameLayout.LayoutParams(dp(336), FrameLayout.LayoutParams.WRAP_CONTENT)
         }
 
+        // Header Row (Draggable handle + Minimize)
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val titleView = TextView(this).apply {
-            text = "ORION FLOATING ASSISTANT"
+            text = "ORION OVERLAY MOBILE OS OPERATOR"
             setTextColor(Color.parseColor("#FF77D7FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
@@ -254,26 +268,180 @@ class OrionOverlayService : Service() {
 
         val currentState = OrionOverlayBus.state.value
         val modelBadge = TextView(this).apply {
-            text = "Model: ${currentState.selectedModelDisplay} • Profile: ${currentState.activeProfile}"
+            text = "Brain: ${currentState.selectedModelDisplay} (${currentState.activeProviderId}) • ${currentState.activeProfile}"
             setTextColor(Color.parseColor("#FFF3F7FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(0, dp(6), 0, dp(2))
+            setPadding(0, dp(4), 0, dp(2))
         }
         modelBadgeView = modelBadge
         card.addView(modelBadge)
 
-        val privacyNote = TextView(this).apply {
-            text = "Overlay Window Only • No Hidden Screen Recording"
+        val historyPolicyBadge = TextView(this).apply {
+            text = "${currentState.chatHistoryPolicyLabel} • No Hidden Recording"
             setTextColor(Color.parseColor("#FF38E8B0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             setPadding(0, 0, 0, dp(6))
         }
-        card.addView(privacyNote)
+        historyPolicyBadgeView = historyPolicyBadge
+        card.addView(historyPolicyBadge)
 
+        // Scrollable Inner Deck so all controls fit cleanly on compact phones
+        val scrollContainer = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(330)
+            )
+        }
+        val deckContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        // Section A: Instant AI Brain Switcher (Gemini / Claude / ChatGPT)
+        deckContent.addView(createSectionHeader("1. SWITCH AI BRAIN & LAUNCH OFFICIAL AI APP"))
+        val modelSwitchRow = createHorizontalChipRow(
+            listOf(
+                Triple("Brain: Gemini 4", "#FF77D7FF") {
+                    OrionOverlayBus.onSelectModelRequested?.invoke("gemini-4-hydrogen")
+                    refreshDynamicLabels()
+                },
+                Triple("Brain: Claude 3.5", "#FF7777FF") {
+                    OrionOverlayBus.onSelectModelRequested?.invoke("claude-3-5-sonnet-latest")
+                    refreshDynamicLabels()
+                },
+                Triple("Brain: ChatGPT-4o", "#FF38E8B0") {
+                    OrionOverlayBus.onSelectModelRequested?.invoke("gpt-4o")
+                    refreshDynamicLabels()
+                }
+            )
+        )
+        deckContent.addView(modelSwitchRow)
+
+        // Companion App Launchers (opens official AI app so history saves in provider's native cloud account while Orion overlay floats on top)
+        val companionLaunchRow = createHorizontalChipRow(
+            listOf(
+                Triple("Open Gemini App", "#FF77D7FF") {
+                    setExpandedMode(false)
+                    OrionOverlayBus.onLaunchOfficialAiAppRequested?.invoke("GEMINI")
+                },
+                Triple("Open Claude App", "#FF7777FF") {
+                    setExpandedMode(false)
+                    OrionOverlayBus.onLaunchOfficialAiAppRequested?.invoke("ANTHROPIC")
+                },
+                Triple("Open ChatGPT App", "#FF38E8B0") {
+                    setExpandedMode(false)
+                    OrionOverlayBus.onLaunchOfficialAiAppRequested?.invoke("OPENAI")
+                }
+            )
+        )
+        deckContent.addView(companionLaunchRow)
+
+        // Section B: Clipboard AI Command Runner
+        deckContent.addView(createSectionHeader("2. CLIPBOARD AI COMMAND RUNNER"))
+        val clipboardBtn = createActionChip(
+            "▶ Execute Copied AI Command from Clipboard",
+            "#FFFFC857"
+        ) {
+            OrionOverlayBus.onRunClipboardCommandRequested?.invoke()
+            refreshDynamicLabels()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(4)
+            }
+        }
+        deckContent.addView(clipboardBtn)
+
+        // Section C: Full OS Operator Deck (Hardware, Connectivity, Apps, Comms, Maps)
+        deckContent.addView(createSectionHeader("3. FULL MOBILE OS OPERATOR DECK"))
+
+        // Hardware Row (Torch & Volume)
+        deckContent.addView(
+            createHorizontalChipRow(
+                listOf(
+                    Triple("Torch ON", "#FFFFC857") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Turn on physical flashlight torch")
+                    },
+                    Triple("Torch OFF", "#FF93A4BD") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Turn off physical flashlight torch")
+                    },
+                    Triple("Volume +", "#FF77D7FF") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Raise mobile media volume up")
+                    },
+                    Triple("Volume -", "#FF7777FF") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Lower mobile media volume down")
+                    }
+                )
+            )
+        )
+
+        // Connectivity & System Panels Row
+        deckContent.addView(
+            createHorizontalChipRow(
+                listOf(
+                    Triple("Wi-Fi Panel", "#FF77D7FF") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Open Wi-Fi connectivity settings panel")
+                    },
+                    Triple("Bluetooth", "#FF7777FF") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Open Bluetooth settings panel")
+                    },
+                    Triple("Battery & RAM", "#FF38E8B0") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Inspect mobile battery, RAM, and storage telemetry")
+                    },
+                    Triple("Screen OCR", "#FFFFC857") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Read screen OCR and stage summary in clipboard")
+                    }
+                )
+            )
+        )
+
+        // Communications & Time Row
+        deckContent.addView(
+            createHorizontalChipRow(
+                listOf(
+                    Triple("Dial Phone", "#FF38E8B0") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Call +1-555-0199 in phone dialer")
+                    },
+                    Triple("Send SMS", "#FF77D7FF") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Send text message to +1-555-0199: Orion AI Agent check-in")
+                    },
+                    Triple("7:30 Alarm", "#FFFFC857") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Set morning alarm for 7:30 am")
+                    },
+                    Triple("2m Timer", "#FF7777FF") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Set a 2 minute focus timer")
+                    }
+                )
+            )
+        )
+
+        // Navigation, Camera, Apps & Calendar Row
+        deckContent.addView(
+            createHorizontalChipRow(
+                listOf(
+                    Triple("Maps Nav", "#FF77D7FF") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Navigate to Golden Gate Bridge on Maps")
+                    },
+                    Triple("Camera", "#FF7777FF") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Open camera to take a photo")
+                    },
+                    Triple("YouTube", "#FFFF5C77") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Open YouTube mobile app")
+                    },
+                    Triple("Calendar", "#FF38E8B0") {
+                        OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Schedule calendar meeting for Orion AI Architecture Sync")
+                    }
+                )
+            )
+        )
+
+        // Active Task Status & Reply Preview
         val taskStatus = TextView(this).apply {
             text = currentState.taskStatusText
             setTextColor(Color.parseColor("#FF93A4BD"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1A77D7FF"))
@@ -281,25 +449,29 @@ class OrionOverlayService : Service() {
             }
         }
         taskProgressView = taskStatus
-        card.addView(taskStatus)
+        deckContent.addView(taskStatus)
 
         val replyBox = TextView(this).apply {
             text = currentState.lastMiniChatReply
             setTextColor(Color.parseColor("#FFF3F7FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            maxLines = 4
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(0, dp(6), 0, dp(6))
         }
         miniReplyView = replyBox
-        card.addView(replyBox)
+        deckContent.addView(replyBox)
 
+        scrollContainer.addView(deckContent)
+        card.addView(scrollContainer)
+
+        // Direct OS Command Input Bar
         val inputEdit = EditText(this).apply {
-            hint = "Ask Orion or run Flash/Pro task…"
+            hint = "Command Gemini/Claude/ChatGPT to operate phone…"
             setHintTextColor(Color.parseColor("#FF5E718D"))
             setTextColor(Color.parseColor("#FFF3F7FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#FF152238"))
                 cornerRadius = dp(10).toFloat()
@@ -310,9 +482,9 @@ class OrionOverlayService : Service() {
 
         val actionRow1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, dp(4))
+            setPadding(0, dp(6), 0, dp(2))
         }
-        val sendBtn = createActionChip("Send / Run", "#FF77D7FF") {
+        val sendBtn = createActionChip("Run OS Command", "#FF77D7FF") {
             val text = inputEdit.text?.toString()?.trim().orEmpty()
             if (text.isNotEmpty()) {
                 inputEdit.setText("")
@@ -334,7 +506,7 @@ class OrionOverlayService : Service() {
 
         val actionRow2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(4), 0, 0)
+            setPadding(0, dp(2), 0, 0)
         }
         val cancelTaskBtn = createActionChip("Cancel Task", "#FFFF5C77") {
             OrionOverlayBus.onCancelTaskRequested?.invoke()
@@ -370,6 +542,38 @@ class OrionOverlayService : Service() {
         }
     }
 
+    private fun createSectionHeader(title: String): TextView {
+        return TextView(this).apply {
+            text = title
+            setTextColor(Color.parseColor("#FF77D7FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(6), 0, dp(4))
+        }
+    }
+
+    private fun createHorizontalChipRow(
+        items: List<Triple<String, String, () -> Unit>>
+    ): HorizontalScrollView {
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(4)
+            }
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        items.forEach { (label, hex, action) ->
+            row.addView(createActionChip(label, hex, action))
+        }
+        scroll.addView(row)
+        return scroll
+    }
+
     private fun setExpandedMode(expanded: Boolean) {
         val wm = windowManager ?: return
         val container = rootContainer ?: return
@@ -391,7 +595,10 @@ class OrionOverlayService : Service() {
 
     private fun refreshDynamicLabels() {
         val state = OrionOverlayBus.state.value
-        modelBadgeView?.text = "Model: ${state.selectedModelDisplay} • Profile: ${state.activeProfile}"
+        modelBadgeView?.text =
+            "Brain: ${state.selectedModelDisplay} (${state.activeProviderId}) • ${state.activeProfile}"
+        historyPolicyBadgeView?.text =
+            "${state.chatHistoryPolicyLabel} • No Hidden Recording"
         taskProgressView?.text = state.taskStatusText
         miniReplyView?.text = state.lastMiniChatReply
     }
@@ -401,14 +608,14 @@ class OrionOverlayService : Service() {
             text = label
             isAllCaps = false
             setTextColor(Color.parseColor(hexColor))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            minHeight = dp(32)
-            minimumHeight = dp(32)
+            minHeight = dp(30)
+            minimumHeight = dp(30)
             minWidth = 0
             minimumWidth = 0
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#16FFFFFF"))
+                setColor(Color.parseColor("#18FFFFFF"))
                 cornerRadius = dp(8).toFloat()
                 setStroke(dp(1), Color.parseColor(hexColor))
             }

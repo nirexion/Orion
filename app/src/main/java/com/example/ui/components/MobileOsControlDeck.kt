@@ -76,6 +76,8 @@ fun MobileOsControlDeck(
     onSelectModel: (String) -> Unit,
     onToggleAutonomousMode: (Boolean) -> Unit,
     onExecuteMobileCommand: (String) -> Unit,
+    onLaunchOfficialProviderWithOverlay: (String) -> Unit = {},
+    onRunClipboardAiCommand: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedCategory by remember { mutableStateOf("ALL") }
@@ -327,6 +329,90 @@ fun MobileOsControlDeck(
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isSelected) OrionPrimaryCyan else OrionTextPrimary
                         )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Official AI Provider App Companion Launchers (Native Provider History + Overlay Active) & Clipboard Command Runner
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = OrionSecondaryBackground.copy(alpha = 0.9f),
+            border = BorderStroke(1.dp, OrionStatusVerified.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp)) {
+                Text(
+                    text = "AI PROVIDER CHAT HISTORY ONLY (ZERO LOCAL DB STORAGE)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OrionStatusVerified
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Open your official AI app so chat history saves exclusively in your Google, Anthropic, or OpenAI account while Orion's Floating Overlay operates the phone:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OrionTextSecondary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        Triple("GEMINI", "Gemini App + Overlay", OrionPrimaryCyan),
+                        Triple("ANTHROPIC", "Claude App + Overlay", OrionSecondaryViolet),
+                        Triple("OPENAI", "ChatGPT App + Overlay", OrionStatusVerified)
+                    ).forEach { (providerId, label, accent) ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = accent.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, accent),
+                            modifier = Modifier
+                                .testTag("launch_companion_$providerId")
+                                .clickable { onLaunchOfficialProviderWithOverlay(providerId) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Launch,
+                                    contentDescription = label,
+                                    tint = accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = OrionTextPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = OrionStatusWarning.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, OrionStatusWarning),
+                        modifier = Modifier
+                            .testTag("run_clipboard_ai_command_button")
+                            .clickable { onRunClipboardAiCommand() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "▶ Run Copied AI Command",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OrionStatusWarning
+                            )
+                        }
                     }
                 }
             }

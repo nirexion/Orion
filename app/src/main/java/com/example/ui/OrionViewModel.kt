@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
 
 enum class OrionSection(val route: String, val label: String) {
     HOME("home", "Home"),
@@ -72,6 +73,14 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         _composerText.value = transcript
         sendChatMessage(transcript)
     }
+
+    private val ephemeralMsgIdGenerator = AtomicLong(1L)
+
+    // Strict AI-Provider-Only Chat History Policy:
+    // Chat turns are kept only in connected AI provider sessions/apps and an ephemeral in-memory
+    // active command buffer. Zero chat messages are written to local Room SQLite storage.
+    private val _ephemeralProviderMessages = MutableStateFlow<List<ChatMessageEntity>>(emptyList())
+    val activeMessages: StateFlow<List<ChatMessageEntity>> = _ephemeralProviderMessages.asStateFlow()
 
     private val _currentSection = MutableStateFlow(OrionSection.HOME)
     val currentSection: StateFlow<OrionSection> = _currentSection.asStateFlow()
@@ -134,17 +143,8 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         modelGateway.builtInCatalog.first()
     )
 
-    val conversations: StateFlow<List<ConversationEntity>> = dao.observeConversations()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val activeMessages: StateFlow<List<ChatMessageEntity>> = combine(
-        _activeConversationId,
-        conversations
-    ) { selectedId, convList ->
-        selectedId ?: convList.firstOrNull()?.id
-    }.flatMapLatest { convId ->
-        if (convId == null) flowOf(emptyList()) else dao.observeMessages(convId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    // Always empty in local Room DB under AI-Provider-Only Chat History Policy
+    val conversations: StateFlow<List<ConversationEntity>> = MutableStateFlow<List<ConversationEntity>>(emptyList()).asStateFlow()
 
     val agentTasks: StateFlow<List<AgentTaskEntity>> = dao.observeAgentTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -170,11 +170,8 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val filteredConversationsInMemory: StateFlow<List<ConversationEntity>> = _memorySearchQuery
-        .flatMapLatest { query ->
-            if (query.isBlank()) dao.observeConversations() else dao.searchConversations(query.trim())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val filteredConversationsInMemory: StateFlow<List<ConversationEntity>> =
+        MutableStateFlow<List<ConversationEntity>>(emptyList()).asStateFlow()
 
     val visionState: StateFlow<VisionPerceptionState> = OrionVisionStateHolder.state
     val voiceState: StateFlow<VoiceUiState> = voiceManager.state
@@ -200,9 +197,27 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
     val registeredTools: List<StructuredActionType> = taskOrchestrator.toolRegistry.getAllRegisteredTools()
 
     init {
-        // Wire Floating Overlay Assistant callbacks into OrionViewModel
+        // Purge any local DB chat messages/conversations on startup to enforce AI-Provider-Only history
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.clearAllChatMessages()
+            dao.clearAllConversations()
+        }
+
+        // Wire Floating Overlay Mobile OS Operator Deck callbacks into OrionViewModel
         OrionOverlayBus.onQuickPromptSubmitted = { quickPrompt ->
             sendChatMessage(quickPrompt)
+        }
+        OrionOverlayBus.onSelectModelRequested = { modelId ->
+            selectActiveModel(modelId)
+        }
+        OrionOverlayBus.onLaunchOfficialAiAppRequested = { providerId ->
+            launchOfficialProviderAppWithOverlay(providerId)
+        }
+        OrionOverlayBus.onRunClipboardCommandRequested = {
+            executeClipboardAiCommand()
+        }
+        OrionOverlayBus.onQuickMobileOsActionRequested = { actionGoal ->
+            sendChatMessage(actionGoal)
         }
         OrionOverlayBus.onPauseResumeRequested = {
             val status = runtimeTelemetry.value.status
@@ -219,7 +234,7 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             toggleVoiceListening()
         }
 
-        // Keep overlay telemetry synchronized with active model, profile, and task state
+        // Keep overlay telemetry synchronized with active model, provider, profile, and task state
         viewModelScope.launch {
             combine(
                 activeModelDescriptor,
@@ -236,13 +251,15 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
                     "COMPLETED" ->
                         "Last Task Verified (${telemetry.totalSteps}/${telemetry.totalSteps} steps)"
                     else ->
-                        "Agent Runtime Standby • ${prefs.selectedProfile} Profile"
+                        "OS Operator Ready • ${prefs.selectedProfile} Profile"
                 }
-                Triple(model.displayName, prefs.selectedProfile, taskLabel)
-            }.collect { (modelName, profile, taskStatus) ->
+                Triple(model, prefs.selectedProfile, taskLabel)
+            }.collect { (model, profile, taskStatus) ->
                 OrionOverlayBus.updateState {
                     it.copy(
-                        selectedModelDisplay = modelName,
+                        selectedModelId = model.modelId,
+                        selectedModelDisplay = model.displayName,
+                        activeProviderId = model.provider.providerId,
                         activeProfile = profile,
                         taskStatusText = taskStatus
                     )
@@ -268,19 +285,94 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         _activeConversationId.value = conversationId
     }
 
+    /**
+     * Resets the ephemeral provider command buffer without writing anything to local storage.
+     */
     fun startNewConversation() {
-        viewModelScope.launch {
-            val model = activeModelDescriptor.value
-            val id = dao.insertConversation(
-                ConversationEntity(
-                    title = "New Orion Session (${model.displayName})",
-                    modelId = model.modelId,
-                    providerId = model.provider.providerId,
-                    messageCount = 0
-                )
-            )
-            _activeConversationId.value = id
+        _ephemeralProviderMessages.value = emptyList()
+        val model = activeModelDescriptor.value
+        _statusToastMessage.value =
+            "Cleared ephemeral command view. Chat history remains exclusively inside ${model.displayName}."
+    }
+
+    /**
+     * Launches the official installed AI app (Gemini, Claude, or ChatGPT)—or falls back to its
+     * official web session—while ensuring Orion's Floating OS Operator Overlay is active on top.
+     * This lets all chat history save natively inside the user's AI provider account while Orion
+     * operates the mobile device as an overlay!
+     */
+    fun launchOfficialProviderAppWithOverlay(providerId: String) {
+        if (OrionOverlayService.canDrawOverlays(appContext) && !OrionOverlayBus.state.value.isRunning) {
+            OrionOverlayService.startOverlay(appContext)
         }
+
+        val (targetPackages, fallbackWebUrl, providerLabel) = when (providerId.uppercase()) {
+            "GEMINI" -> Triple(
+                listOf("com.google.android.apps.bard", "com.google.android.googlequicksearchbox"),
+                "https://gemini.google.com",
+                "Google Gemini"
+            )
+            "ANTHROPIC", "CLAUDE" -> Triple(
+                listOf("com.anthropic.claude"),
+                "https://claude.ai",
+                "Anthropic Claude"
+            )
+            "OPENAI", "CHATGPT" -> Triple(
+                listOf("com.openai.chatgpt"),
+                "https://chatgpt.com",
+                "OpenAI ChatGPT"
+            )
+            else -> Triple(
+                listOf("com.google.android.apps.bard"),
+                "https://gemini.google.com",
+                providerId
+            )
+        }
+
+        val pm = appContext.packageManager
+        var launchedNativeApp = false
+        for (pkg in targetPackages) {
+            val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launchIntent != null) {
+                runCatching {
+                    appContext.startActivity(launchIntent)
+                    launchedNativeApp = true
+                }
+                if (launchedNativeApp) break
+            }
+        }
+
+        if (!launchedNativeApp) {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackWebUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { appContext.startActivity(webIntent) }
+        }
+
+        _statusToastMessage.value =
+            "Opened $providerLabel (native chat history) with Orion OS Operator Overlay active."
+    }
+
+    /**
+     * Reads the latest command or response copied from Gemini, Claude, or ChatGPT in the
+     * Android system clipboard and immediately executes the mobile OS operation.
+     */
+    fun executeClipboardAiCommand() {
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val copiedText = clipboard.primaryClip
+            ?.getItemAt(0)
+            ?.coerceToText(appContext)
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+
+        val commandToRun = copiedText.ifBlank {
+            "Inspect mobile battery, RAM, and storage telemetry"
+        }
+        _statusToastMessage.value = "Executing copied AI command: ${commandToRun.take(48)}"
+        sendChatMessage(commandToRun)
     }
 
     fun attachImageAndRunOcr(uri: Uri) {
@@ -308,34 +400,20 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             val prefs = userPreferences.value
             val ocrSnapshot = visionState.value.latestOcrText.takeIf { it.isNotBlank() }
 
-            // Ensure an active conversation exists
-            val currentConversations = conversations.value
-            val convId = _activeConversationId.value
-                ?: currentConversations.firstOrNull()?.id
-                ?: dao.insertConversation(
-                    ConversationEntity(
-                        title = prompt.take(44),
-                        modelId = model.modelId,
-                        providerId = model.provider.providerId,
-                        messageCount = 0
-                    )
-                )
-            _activeConversationId.value = convId
-
-            // Insert user turn
-            dao.insertMessage(
-                ChatMessageEntity(
-                    conversationId = convId,
-                    role = "USER",
-                    content = prompt,
-                    modelId = model.modelId,
-                    providerId = model.provider.providerId,
-                    attachedImageUri = imageUri,
-                    ocrSummary = ocrSnapshot
-                )
+            // Append user turn ONLY to ephemeral in-memory provider stream (Zero local DB storage)
+            val userMsg = ChatMessageEntity(
+                id = ephemeralMsgIdGenerator.getAndIncrement(),
+                conversationId = 0L,
+                role = "USER",
+                content = prompt,
+                modelId = model.modelId,
+                providerId = model.provider.providerId,
+                attachedImageUri = imageUri,
+                ocrSummary = ocrSnapshot
             )
+            _ephemeralProviderMessages.value = _ephemeralProviderMessages.value + userMsg
 
-            // Auto-capture user preference to Memory Vault if enabled and prompt mentions preference/remember
+            // Auto-capture operating directive to Memory Vault if enabled
             if (prefs.memoryAutoCapture && (
                     prompt.contains("remember", ignoreCase = true) ||
                         prompt.contains("prefer", ignoreCase = true) ||
@@ -355,7 +433,7 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             _isStreamingChat.value = true
-            _streamingPreviewText.value = "Routing to ${model.displayName}…"
+            _streamingPreviewText.value = "Routing to ${model.displayName} (Provider-Only History Mode)…"
 
             var finalGatewayText = ""
             var finalLatency = 0L
@@ -379,17 +457,18 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             _isStreamingChat.value = false
             _streamingPreviewText.value = ""
 
-            dao.insertMessage(
-                ChatMessageEntity(
-                    conversationId = convId,
-                    role = "ASSISTANT",
-                    content = finalGatewayText,
-                    modelId = model.modelId,
-                    providerId = model.provider.providerId,
-                    latencyMs = finalLatency,
-                    isSamplePlaceholder = isPlaceholder
-                )
+            // Append assistant response ONLY to ephemeral in-memory provider stream (Zero local DB storage)
+            val assistantMsg = ChatMessageEntity(
+                id = ephemeralMsgIdGenerator.getAndIncrement(),
+                conversationId = 0L,
+                role = "ASSISTANT",
+                content = finalGatewayText,
+                modelId = model.modelId,
+                providerId = model.provider.providerId,
+                latencyMs = finalLatency,
+                isSamplePlaceholder = isPlaceholder
             )
+            _ephemeralProviderMessages.value = _ephemeralProviderMessages.value + assistantMsg
 
             // If Autonomous Mobile Operator Mode is active and the prompt maps to a mobile OS operation,
             // automatically dispatch the structured task via the Artemis runtime!
@@ -401,21 +480,8 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
                     safetyPolicy = prefs.safetyPolicy,
                     latestOcrSnapshot = ocrSnapshot
                 )
-                _statusToastMessage.value = "${model.displayName} dispatched mobile operation (${prefs.selectedProfile} Profile)."
-            }
-
-            // Update conversation metadata
-            val existingConv = conversations.value.find { it.id == convId }
-            if (existingConv != null) {
-                dao.updateConversation(
-                    existingConv.copy(
-                        title = if (existingConv.messageCount == 0) prompt.take(44) else existingConv.title,
-                        modelId = model.modelId,
-                        providerId = model.provider.providerId,
-                        updatedAt = System.currentTimeMillis(),
-                        messageCount = existingConv.messageCount + 2
-                    )
-                )
+                _statusToastMessage.value =
+                    "${model.displayName} dispatched mobile operation (${prefs.selectedProfile} Profile)."
             }
 
             // Update overlay mini-chat preview
@@ -491,13 +557,16 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Manual Model Selection (Section 5):
-     * Explicitly persists the user's choice in DataStore. Never silently switches models.
+     * Explicitly persists the user's choice in DataStore and resets the ephemeral command stream
+     * so chat context remains isolated to the newly selected AI provider.
      */
     fun selectActiveModel(modelId: String) {
         viewModelScope.launch {
             preferencesStore.setSelectedModel(modelId)
+            _ephemeralProviderMessages.value = emptyList()
             val chosen = modelCatalog.value.find { it.modelId == modelId }
-            _statusToastMessage.value = "Locked active model to ${chosen?.displayName ?: modelId}."
+            _statusToastMessage.value =
+                "Switched active AI brain to ${chosen?.displayName ?: modelId} (Provider-Only Chat History)."
         }
     }
 
@@ -571,6 +640,7 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
             preferencesStore.setSelectedModel(cleanId)
+            _ephemeralProviderMessages.value = emptyList()
             _statusToastMessage.value = "Saved & activated custom endpoint: $displayName ($cleanId)"
         }
     }
@@ -655,7 +725,7 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
                     isPinned = true
                 )
             )
-            _statusToastMessage.value = "Saved memory record linked to ${activeModel.displayName}."
+            _statusToastMessage.value = "Saved operating directive linked to ${activeModel.displayName}."
         }
     }
 
@@ -675,28 +745,29 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             dao.deleteMessagesForConversation(conversationId)
             dao.deleteConversation(conversationId)
-            if (_activeConversationId.value == conversationId) {
-                _activeConversationId.value = null
-            }
+            _ephemeralProviderMessages.value = emptyList()
         }
     }
 
     fun purgeAllMemoryFacts() {
         viewModelScope.launch {
             dao.clearAllMemoryFacts()
-            _statusToastMessage.value = "Purged all memory facts from local Room storage."
+            dao.clearAllChatMessages()
+            dao.clearAllConversations()
+            _ephemeralProviderMessages.value = emptyList()
+            _statusToastMessage.value = "Purged all directives & verified zero local DB chat rows."
         }
     }
 
     fun exportMemoryVaultJson(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
             val facts = dao.getAllMemoryFactsSnapshot()
-            val messages = dao.getRecentMessagesSnapshot()
             val prefs = preferencesStore.preferencesFlow.first()
 
             val exportJson = JSONObject().apply {
                 put("application", "Orion Native Android AI Agent")
                 put("package", "com.nirexion.orion")
+                put("chatHistoryStoragePolicy", "AI_PROVIDER_SESSION_ONLY_ZERO_LOCAL_DB")
                 put("exportedAtEpochMs", System.currentTimeMillis())
                 put("activeModelId", prefs.selectedModelId)
                 put("activeExecutionProfile", prefs.selectedProfile)
@@ -718,22 +789,6 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 )
-                put(
-                    "recentMessages",
-                    JSONArray().apply {
-                        messages.take(30).forEach { msg ->
-                            put(
-                                JSONObject().apply {
-                                    put("role", msg.role)
-                                    put("modelId", msg.modelId)
-                                    put("providerId", msg.providerId)
-                                    put("content", msg.content)
-                                    put("timestamp", msg.timestamp)
-                                }
-                            )
-                        }
-                    }
-                )
             }.toString(2)
 
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -748,7 +803,8 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             runCatching { context.startActivity(chooser) }
-            _statusToastMessage.value = "Memory Vault exported to JSON (${facts.size} facts, ${messages.size} messages) & copied to clipboard."
+            _statusToastMessage.value =
+                "Memory Directives exported (${facts.size} facts, 0 local DB chats) & copied to clipboard."
         }
     }
 

@@ -364,6 +364,12 @@ fun HomeWorkspaceScreen(
                     onToggleAutonomousMode = { viewModel.updateAutonomousOperatorMode(it) },
                     onExecuteMobileCommand = { command ->
                         viewModel.sendChatMessage(command)
+                    },
+                    onLaunchOfficialProviderWithOverlay = { providerId ->
+                        viewModel.launchOfficialProviderAppWithOverlay(providerId)
+                    },
+                    onRunClipboardAiCommand = {
+                        viewModel.executeClipboardAiCommand()
                     }
                 )
             }

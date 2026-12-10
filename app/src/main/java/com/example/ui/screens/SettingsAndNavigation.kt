@@ -666,5 +666,71 @@ fun SettingsAndSecurityScreen(
                 }
             }
         }
+
+        // 5. GITHUB ACTIONS APK BUILD WORKFLOW & AI CONNECTION GUIDE
+        item {
+            OrionGlassPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp),
+                cornerRadius = 16.dp
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "GITHUB ACTIONS APK WORKFLOW & CONNECTION GUIDE",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = OrionTextPrimary
+                        )
+                        Text(
+                            text = ".github/workflows/android-build.yml • Debug + Release APK Artifacts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OrionTextSecondary
+                        )
+                    }
+                    OrionStatusBadge(
+                        text = "CI/CD READY",
+                        color = OrionStatusVerified
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = "1. Connect AI Models (Provider-Only Chat History): Tap 'Gemini App + Overlay', 'Claude App + Overlay', or 'ChatGPT App + Overlay' on the Home screen or inside the Floating Overlay to use your native AI account history while Orion operates the phone, or configure custom REST/Ollama endpoints in the Models tab.\n" +
+                        "2. Operate Mobile via Overlay: Expand the floating ORION OS orb to toggle Flashlight, Volume, Wi-Fi/BT panels, run copied AI commands from the clipboard, or trigger calls, SMS, alarms, timers, and Maps navigation.\n" +
+                        "3. Build APKs on GitHub: Push to GitHub or trigger 'Orion Android APK Build (Debug & Release)' in the Actions tab to download 'orion-debug-apk' and 'orion-release-apk'.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OrionTextSecondary
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("GEMINI") },
+                        border = BorderStroke(1.dp, OrionPrimaryCyan)
+                    ) {
+                        Text("Connect Gemini", color = OrionPrimaryCyan)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("ANTHROPIC") },
+                        border = BorderStroke(1.dp, OrionSecondaryViolet)
+                    ) {
+                        Text("Connect Claude", color = OrionSecondaryViolet)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("OPENAI") },
+                        border = BorderStroke(1.dp, OrionStatusVerified)
+                    ) {
+                        Text("Connect ChatGPT", color = OrionStatusVerified)
+                    }
+                }
+            }
+        }
     }
 }

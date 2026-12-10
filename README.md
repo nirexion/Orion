@@ -1,95 +1,133 @@
-# PROJECT ORION — Native Android Multi-Model AI Agent
+# PROJECT ORION — Native Android Multi-Model AI Mobile OS Operator
 
+**Application Name:** `Orion`  
 **Package Name:** `com.nirexion.orion`  
 **Minimum SDK:** Android 8.0 (API 26) | **Target SDK:** API 36  
-**Architecture:** Kotlin • Jetpack Compose • Material 3 • MVVM • Clean Architecture • Coroutines & Flow • Room • DataStore • WorkManager • WindowManager Overlay • MediaProjection & Google ML Kit OCR
+**Tech Stack:** Kotlin • Jetpack Compose • Material 3 • MVVM • Clean Architecture • Coroutines & Flow • Room • DataStore • WorkManager • WindowManager Floating Overlay (`TYPE_APPLICATION_OVERLAY`) • MediaProjection & Google ML Kit OCR
 
-ORION is a native Android AI agent and multi-model operating workspace inspired by the architectural principles of Google's official [ARTEMIS](https://github.com/google/artemis) framework. It strictly separates AI reasoning from deterministic Android action execution while giving users manual control over frontier cloud models and local self-hosted LLM endpoints.
-
----
-
-## 1. System Architecture & 12-Component Artemis Runtime
-
-Orion implements 12 modular runtime components under `com.example.agent`:
-
-1. **Intent Understanding (`IntentUnderstandingEngine`)**: Classifies natural-language goals into deterministic execution domains (`WEB_NAVIGATION`, `EXTERNAL_SHARE`, `TIMER_AUTOMATION`, `SYSTEM_SETTINGS`, `SCREEN_PERCEPTION`, `APP_LAUNCH`, `RESEARCH_AND_SEARCH`).
-2. **Task Planner (`TaskAndExecutionPlanner`)**: Decomposes goals according to the user's locked execution profile (**FLASH** single-pass vs **PRO** multi-step verified decomposition).
-3. **Execution Planner**: Assigns per-step timeouts (`6s` Flash / `12s` Pro), bounded retry budgets, and checkpoint barriers.
-4. **Structured Tool Registry (`StructuredToolRegistry`)**: Enforces a strict action schema (`INSPECT_DEVICE_CONTEXT`, `OBSERVE_SCREEN_OCR`, `CLIPBOARD_COPY`, `WEB_SEARCH`, `OPEN_URL`, `OPEN_SUPPORTED_APP`, `SHARE_CONTENT`, `SET_TIMER_ALARM`, `OPEN_SYSTEM_SETTINGS`, `VERIFY_CHECKPOINT`). Never executes arbitrary AI-generated code.
-5. **Permission Evaluator (`PermissionEvaluatorEngine`)**: Enforces Android permissions and pauses execution at inline confirmation gates for sensitive actions.
-6. **Action Executor (`AndroidActionExecutor`)**: Executes verified Android Intents, Clipboard, AlarmClock, and PackageManager operations and collects supporting evidence.
-7. **Screen Observation (`OrionVisionService` & `OrionVisionStateHolder`)**: Captures live screen frames via explicit user-approved Android `MediaProjection` (`foregroundServiceType="mediaProjection"`) or imported screenshots.
-8. **UI Element Identification (`UiElementIdentifierEngine`)**: Runs on-device **Google ML Kit Text Recognition** and classifies semantic UI nodes (`ACTION_BUTTON`, `INPUT_FIELD`, `URL_LINK`, `HEADER_BADGE`, `TEXT_BLOCK`).
-9. **Verification Engine (`VerificationAndRecoveryEngine`)**: Confirms non-empty supporting evidence and computes screen-state signature hashes (`0x...`) across steps.
-10. **Failure Recovery & Loop Detector**: Tracks action-target-payload signatures and aborts repeating loops automatically.
-11. **Task State Manager (`ArtemisTaskOrchestrator`, `OrionTaskForegroundService`, `OrionCheckpointWorker`)**: Coordinates Pause, Resume, Cancel, foreground task notifications, and deferrable `WorkManager` checkpoint persistence.
-12. **Audit History (`AuditHistoryLogger`)**: Persists immutable component-level execution traces in Room SQLite (`orion_agent_runtime.db`).
+**Project ORION** is a native Android AI agent and mobile operating environment inspired by Google's official [ARTEMIS](https://github.com/google/artemis) architecture. It gives connected AI models—**Google Gemini**, **Anthropic Claude**, **OpenAI ChatGPT**, **DeepSeek**, and **Local Ollama / vLLM**—full mobile operating capabilities from both the main workspace and a **Floating Mobile OS Operator Overlay** while enforcing **AI-Provider-Only Chat History** (zero local database chat storage).
 
 ---
 
-## 2. Multi-Model AI Gateway
+## 1. Key Capabilities
 
-Located in `com.example.model.MultiModelGateway`, Orion supports manual model locking across 11 provider categories:
-- **Google Gemini** (`gemini-4-hydrogen`, `gemini-3.5-flash-lite`)
-- **OpenAI GPT** (`gpt-4o`)
-- **Anthropic Claude** (`claude-3-5-sonnet-latest`)
-- **DeepSeek** (`deepseek-r1`)
-- **Alibaba Qwen** (`qwen-2.5-72b-instruct`)
-- **Meta Llama** (`llama-3.3-70b-instruct`)
-- **Mistral AI** (`mistral-large-latest`)
-- **Hugging Face Inference** (`hf-meta-llama-3.1-8b-tgi`)
-- **Ollama Local / LAN** (`ollama-llama3.2-vision` at `http://127.0.0.1:11434/v1/chat/completions`)
-- **vLLM Serving Engine** (`vllm-qwen2.5-coder-32b` at `http://127.0.0.1:8000/v1/chat/completions`)
-- **User Custom Trained LLM** (`orion-custom-trained-llm`)
+1. **AI-Provider-Only Chat History (Zero Local DB Chat Storage)**
+   - Orion **never** stores your conversation history in its local SQLite database (`0 Local DB Chats`).
+   - All conversation history lives strictly inside your connected AI model's native session or official mobile app (**Google Gemini**, **Anthropic Claude**, **OpenAI ChatGPT**).
+   - Switching AI brains or tapping **New Session** immediately resets the ephemeral in-memory command stream.
 
-> **Zero Embedded API Keys Policy:** Private cloud API keys are never embedded in the APK. Built-in Gemini cloud inference connects via Firebase AI Logic when enabled, or routes through your configured secure backend proxy / local Ollama & vLLM endpoints. When offline or unprovisioned, Orion provides clearly labeled local diagnostic responses.
+2. **Floating Overlay Mobile OS Operator (`TYPE_APPLICATION_OVERLAY`)**
+   - Floats on top of any app—including the official **Gemini**, **Claude**, and **ChatGPT** Android apps.
+   - **Collapsed Mode:** Draggable 64dp glowing Orion orb with live task status.
+   - **Expanded Mode (Full OS Operator Deck):**
+     - **Instant AI Brain Switcher:** Switch between `Gemini 4`, `Claude 3.5`, and `ChatGPT-4o` directly inside the overlay.
+     - **Official AI App Companion Launchers:** One-tap buttons (`Open Gemini App`, `Open Claude App`, `Open ChatGPT App`) that launch the official AI app where your chat history saves natively to your provider account while keeping Orion's floating OS Operator orb pinned on top.
+     - **Clipboard AI Command Runner (`▶ Execute Copied AI Command`):** Copy any response or command from Gemini, Claude, or ChatGPT to your clipboard and tap once in the overlay to execute the mobile OS action.
+     - **Direct Hardware & System Control Grid:**
+       - `Torch ON` / `Torch OFF` (Physical camera flashlight via `CameraManager`)
+       - `Volume +` / `Volume -` (System media audio streams via `AudioManager`)
+       - `Wi-Fi Panel` / `Bluetooth` / `Battery & RAM Telemetry` / `Screen OCR`
+       - `Dial Phone` / `Send SMS` / `7:30 Alarm` / `2m Timer` / `Maps Nav` / `Camera` / `YouTube` / `Calendar`
+
+3. **20 Native Android OS Tools (`StructuredActionType`)**
+   - `INSPECT_DEVICE_CONTEXT` — Reads live battery %, charging state, available RAM, and internal storage.
+   - `TOGGLE_FLASHLIGHT_TORCH` — Controls physical rear camera LED torch.
+   - `CONTROL_AUDIO_VOLUME` — Raises, lowers, or mutes device media/ring volume.
+   - `OPEN_QUICK_PANEL` — Opens Android Wi-Fi, Bluetooth, Sound, Display, or Battery panels.
+   - `OPEN_SUPPORTED_APP` — Discovers and launches any installed Android app by name or package.
+   - `DIAL_PHONE_CALL` — Opens pre-filled phone dialer (`tel:`).
+   - `SEND_SMS_MESSAGE` — Opens SMS composer (`smsto:`) with recipient and message body.
+   - `SEND_EMAIL_MESSAGE` — Opens email client (`mailto:`) with recipient, subject, and body.
+   - `CREATE_CALENDAR_EVENT` — Schedules calendar events via `CalendarContract`.
+   - `SET_MORNING_ALARM` & `SET_TIMER_ALARM` — Configures system alarms and countdown timers via `AlarmClock`.
+   - `NAVIGATE_MAPS_LOCATION` — Starts turn-by-turn navigation (`google.navigation:`) or map search (`geo:`).
+   - `CAPTURE_CAMERA_MEDIA` — Launches hardware camera capture.
+   - `OBSERVE_SCREEN_OCR` — Runs on-device Google ML Kit Text Recognition on live `MediaProjection` frames or screenshots.
+   - `OPEN_URL`, `WEB_SEARCH`, `CLIPBOARD_COPY`, `SHARE_CONTENT`, `OPEN_SYSTEM_SETTINGS`, `VERIFY_CHECKPOINT`.
 
 ---
 
-## 3. Debug APK Build Workflow
+## 2. How to Connect AI Models (Gemini, Claude, ChatGPT & Local LLMs)
 
-To compile a debug APK and run the unit & Robolectric test suites locally:
+Orion provides **two seamless ways** to connect and operate your phone with Gemini, Claude, and ChatGPT:
 
+### Mode A: Official AI App + Orion Floating Overlay Companion (Zero Setup Required)
+Use your existing Google Gemini, Anthropic Claude, or OpenAI ChatGPT account with native provider chat history:
+1. Open **Orion** and grant **Overlay Permission** (`Settings` tab → **Grant Overlay Permission** → **Launch Floating Orion Orb**).
+2. On the **Home** screen (or inside the expanded Floating Overlay), tap:
+   - **Gemini App + Overlay** (`com.google.android.apps.bard` or `gemini.google.com`)
+   - **Claude App + Overlay** (`com.anthropic.claude` or `claude.ai`)
+   - **ChatGPT App + Overlay** (`com.openai.chatgpt` or `chatgpt.com`)
+3. Chat inside the official AI app so your conversation history is saved directly to your AI model's cloud chat history.
+4. Copy any command or tap the floating **ORION OS** orb on top of the screen to run **Clipboard AI Command Runner**, voice commands, or any of the 20 mobile OS controls.
+
+### Mode B: Direct REST / Proxy Gateway & Local Ollama / vLLM Connection
+Connect Orion directly to an OpenAI-compatible REST gateway, Anthropic proxy, or local LAN inference server:
+1. Open the **Models** tab in Orion.
+2. Select a built-in model (**Gemini 4 Hydrogen**, **Claude 3.5 Sonnet**, **ChatGPT-4o**, **DeepSeek-R1**, **Ollama Llama 3.2 Vision**, **vLLM Qwen 2.5 Coder**) or tap **Add Custom Endpoint**:
+   - **Model ID:** e.g. `gpt-4o`, `claude-3-7-sonnet`, or `llama3.2-vision`
+   - **Provider:** `OPENAI`, `ANTHROPIC`, `GEMINI`, `OLLAMA`, `VLLM`, or `CUSTOM`
+   - **Endpoint URL:**
+     - Local Ollama: `http://127.0.0.1:11434/v1/chat/completions` (or your LAN IP `http://192.168.1.x:11434/v1/chat/completions`)
+     - Local vLLM: `http://127.0.0.1:8000/v1/chat/completions`
+     - Custom Secure Proxy Gateway: `https://your-gateway.example.com/v1/chat/completions`
+3. Tap **Test Connection** to verify HTTP reachability and latency in milliseconds.
+4. Tap **Lock Model** to set it as your active mobile operator brain.
+
+---
+
+## 3. How to Use Orion to Operate Your Mobile Device
+
+### Natural-Language Commands (Voice or Text)
+With **Auto-OS (Autonomous Mobile Operator Mode)** enabled on the Home screen, simply speak or type commands such as:
+- *"Turn on flashlight torch"* / *"Turn off flashlight"*
+- *"Raise media volume up"* / *"Mute phone volume"*
+- *"Open Wi-Fi settings panel"* / *"Open Bluetooth panel"*
+- *"Open ChatGPT"* / *"Open Claude"* / *"Open YouTube"* / *"Open WhatsApp"*
+- *"Call +1-555-0199"*
+- *"Send text message to +1-555-0199: I am on my way"*
+- *"Send email to team@nirexion.io about release APK build"*
+- *"Set morning alarm for 7:30 am"* / *"Set a 5 minute focus timer"*
+- *"Schedule calendar meeting for Architecture Review"*
+- *"Navigate to Golden Gate Bridge on Maps"*
+- *"Open camera to take a photo"*
+- *"Read screen OCR and copy summary to clipboard"*
+
+### Execution Profiles (`FLASH` vs `PRO`) & Safety Policy
+- **FLASH Profile:** Fast 2-step execution with low latency (`6s` step timeout).
+- **PRO Profile:** Multi-step planner with pre-flight context check, intermediate OCR verification, and post-action evidence report (`12s` step timeout).
+- **Safety Gate (`Settings` tab):** Choose between:
+  - *Auto-Run Safe Intents & Confirm Sensitive Actions (Default)*
+  - *Require Manual Approval Before Every Step*
+  - *Dry-Run Simulation & Schema Validation Only*
+
+---
+
+## 4. Building the Android APK via GitHub Actions Workflow
+
+This repository includes a complete GitHub Actions CI/CD workflow at [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml) that automatically runs unit/Robolectric tests and builds both **Debug** and **Signed Release** APKs.
+
+### How to Download APKs from GitHub Actions
+1. Push your code to GitHub (`main`, `master`, `feature/**`, or `release/**` branches) or open the **Actions** tab in your GitHub repository.
+2. Select **Orion Android APK Build (Debug & Release)** and click **Run workflow** (manual trigger is also supported).
+3. Once the workflow completes, scroll to the **Artifacts** section at the bottom of the workflow summary page and download:
+   - **`orion-debug-apk`** (`app-debug.apk`)
+   - **`orion-release-apk`** (`app-release.apk`)
+
+### Optional: Custom Release Signing in GitHub Secrets
+Out of the box, the GitHub workflow automatically generates a valid signing key if no secrets are configured so your Release APK build always succeeds. To sign with your own persistent production keystore, add these repository secrets under **Settings → Secrets and variables → Actions**:
+- `UPLOAD_KEYSTORE_BASE64`: Base64-encoded `.jks` file (`base64 -w 0 my-upload-key.jks`)
+- `STORE_PASSWORD`: Your keystore password
+- `KEY_PASSWORD`: Your key alias password (alias: `upload`)
+
+### Building Locally via Terminal
 ```bash
-# 1. Build the Debug APK
+# 1. Run JVM Unit & Robolectric Tests
+./gradlew :app:testDebugUnitTest
+
+# 2. Build Debug APK (Output: app/build/outputs/apk/debug/app-debug.apk)
 ./gradlew :app:assembleDebug
 
-# 2. Run Unit & Robolectric Tests
-./gradlew :app:testDebugUnitTest
+# 3. Build Signed Release APK (Output: app/build/outputs/apk/release/app-release.apk)
+./gradlew :app:assembleRelease
 ```
-
-The generated debug APK will be located at:
-`app/build/outputs/apk/debug/app-debug.apk`
-
----
-
-## 4. Release APK Signing Instructions
-
-1. **Generate an Upload Keystore** (keep outside version control):
-   ```bash
-   keytool -genkey -v -keystore my-upload-key.jks \
-     -keyalg RSA -keysize 2048 -validity 10000 \
-     -alias upload
-   ```
-2. **Export Signing Environment Variables**:
-   ```bash
-   export KEYSTORE_PATH="/absolute/path/to/my-upload-key.jks"
-   export STORE_PASSWORD="your_keystore_password"
-   export KEY_PASSWORD="your_key_password"
-   ```
-3. **Assemble the Signed Release APK or Play Store AAB**:
-   ```bash
-   ./gradlew :app:assembleRelease
-   ./gradlew :app:bundleRelease
-   ```
-   Output artifacts:
-   - Signed Release APK: `app/build/outputs/apk/release/app-release.apk`
-   - Google Play App Bundle: `app/build/outputs/bundle/release/app-release.aab`
-
----
-
-## 5. Google Play Policy & Privacy Compliance
-
-- **No Unrestricted AccessibilityService**: Orion does not use `AccessibilityService` to covertly observe or control third-party applications.
-- **Explicit MediaProjection Consent**: Screen capture starts only after the user approves the system `MediaProjectionManager` prompt, runs with a visible foreground notification, and stops immediately on user command.
-- **Explicit Overlay Consent**: The movable Floating Orion Assistant uses `TYPE_APPLICATION_OVERLAY` only after the user grants `SYSTEM_ALERT_WINDOW` permission.

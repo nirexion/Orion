@@ -679,57 +679,59 @@ fun MemoryVaultScreen(
             }
         }
 
-        // 3. SEARCHABLE CONVERSATION HISTORY RECORDS
+        // 3. AI-PROVIDER-ONLY CHAT HISTORY ENFORCEMENT CARD (Zero Local DB Chat Storage)
         item {
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "SEARCHABLE CONVERSATION THREADS (${conversations.size})",
-                style = MaterialTheme.typography.labelMedium,
-                color = OrionSecondaryViolet,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 840.dp)
-            )
-        }
-
-        items(conversations, key = { it.id }) { conversation ->
             OrionGlassPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 840.dp),
-                cornerRadius = 14.dp,
-                onClick = {
-                    viewModel.selectConversation(conversation.id)
-                    viewModel.navigateToSection(OrionSection.HOME)
-                }
+                isHighlighted = true,
+                cornerRadius = 16.dp
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = conversation.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = OrionTextPrimary
-                        )
-                        Text(
-                            text = "Provider: ${conversation.providerId} • Model: ${conversation.modelId} • ${conversation.messageCount} messages",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = OrionTextSecondary
-                        )
-                    }
-                    IconButton(
-                        onClick = { viewModel.deleteConversationRecord(conversation.id) },
-                        modifier = Modifier.size(30.dp)
+                    Text(
+                        text = "AI-PROVIDER-ONLY CHAT HISTORY POLICY",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = OrionStatusVerified
+                    )
+                    OrionStatusBadge(
+                        text = "${conversations.size} LOCAL DB CHATS",
+                        color = OrionStatusVerified
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Zero local Room SQLite chat history is stored on this device. All conversation history is saved exclusively inside your connected AI provider session or official mobile app (Google Gemini, Anthropic Claude, OpenAI ChatGPT).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OrionTextPrimary
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("GEMINI") },
+                        border = BorderStroke(1.dp, OrionPrimaryCyan)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Delete Conversation",
-                            tint = OrionStatusError,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Text("Gemini History", color = OrionPrimaryCyan)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("ANTHROPIC") },
+                        border = BorderStroke(1.dp, OrionSecondaryViolet)
+                    ) {
+                        Text("Claude History", color = OrionSecondaryViolet)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("OPENAI") },
+                        border = BorderStroke(1.dp, OrionStatusVerified)
+                    ) {
+                        Text("ChatGPT History", color = OrionStatusVerified)
                     }
                 }
             }

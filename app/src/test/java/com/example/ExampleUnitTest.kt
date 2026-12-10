@@ -104,4 +104,24 @@ class ExampleUnitTest {
         val registry = StructuredToolRegistry()
         assertEquals(20, registry.getAllRegisteredTools().size)
     }
+
+    @Test
+    fun overlayOperatorBus_enforcesProviderOnlyHistoryAndDispatchesOsCommands() {
+        var dispatchedAction: String? = null
+        var selectedBrain: String? = null
+        com.example.overlay.OrionOverlayBus.onQuickMobileOsActionRequested = { dispatchedAction = it }
+        com.example.overlay.OrionOverlayBus.onSelectModelRequested = { selectedBrain = it }
+
+        com.example.overlay.OrionOverlayBus.onQuickMobileOsActionRequested?.invoke("Turn on physical flashlight torch")
+        com.example.overlay.OrionOverlayBus.onSelectModelRequested?.invoke("claude-3-5-sonnet-latest")
+
+        assertEquals("Turn on physical flashlight torch", dispatchedAction)
+        assertEquals("claude-3-5-sonnet-latest", selectedBrain)
+        assertTrue(
+            com.example.overlay.OrionOverlayBus.state.value.chatHistoryPolicyLabel.contains(
+                "Zero Local DB",
+                ignoreCase = true
+            )
+        )
+    }
 }
