@@ -21,6 +21,8 @@ import com.example.data.local.MemoryFactEntity
 import com.example.data.local.OrionDatabase
 import com.example.data.local.OrionPreferencesStore
 import com.example.data.local.OrionUserPreferences
+import com.example.mcp.LocalWorkflowStepResult
+import com.example.mcp.OrionMcpAndGitHubEngine
 import com.example.model.AiModelDescriptor
 import com.example.model.ConnectionTestResult
 import com.example.model.MultiModelGateway
@@ -59,6 +61,22 @@ enum class OrionSection(val route: String, val label: String) {
     SETTINGS("settings", "Settings")
 }
 
+data class GitHubWorkspaceState(
+    val ownerRepo: String = "google/artemis",
+    val branch: String = "main",
+    val filePath: String = "README.md",
+    val githubToken: String = "",
+    val commitMessage: String = "Direct code update from Orion Local Android AI Bridge",
+    val codeEditorBuffer: String = "// Local Android Device Code Workspace (Synced with ChatGPT, Gemini & Claude)\n" +
+        "// Write or generate code directly here and run local workflows into Browser IDE or GitHub App.\n" +
+        "package com.nirexion.orion.local\n\n" +
+        "class LocalAndroidWorkflow {\n" +
+        "    fun executeOnDevice(directive: String): String = \"Local Android Execution: \$directive\"\n" +
+        "}\n",
+    val statusBanner: String = "Local Android Device Coding Bridge Active (No MCP Servers Required).",
+    val isBusy: Boolean = false
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class OrionViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -68,6 +86,48 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
     private val preferencesStore = OrionPreferencesStore(appContext)
     val modelGateway = MultiModelGateway()
     val taskOrchestrator = ArtemisTaskOrchestrator(appContext, dao, viewModelScope)
+    val localAndroidBridge = OrionMcpAndGitHubEngine(appContext)
+
+    private val clipboardManager =
+        appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    private var lastAutoExecutedClipHash: Int = 0
+
+    private val _autoClipboardBridgeEnabled = MutableStateFlow(true)
+    val autoClipboardBridgeEnabled: StateFlow<Boolean> = _autoClipboardBridgeEnabled.asStateFlow()
+
+    private val _lastBridgeExecutionLog = MutableStateFlow(
+        "Local Android AI Bridge Active. Runs workflows directly on your Android device in the presence of ChatGPT, Gemini, and Claude."
+    )
+    val lastBridgeExecutionLog: StateFlow<String> = _lastBridgeExecutionLog.asStateFlow()
+
+    private val _githubWorkspace = MutableStateFlow(GitHubWorkspaceState())
+    val githubWorkspace: StateFlow<GitHubWorkspaceState> = _githubWorkspace.asStateFlow()
+
+    private val _localWorkflowSteps = MutableStateFlow<List<LocalWorkflowStepResult>>(emptyList())
+    val localWorkflowSteps: StateFlow<List<LocalWorkflowStepResult>> = _localWorkflowSteps.asStateFlow()
+
+    private val _browserCodingUrl = MutableStateFlow("https://github.dev/google/artemis")
+    val browserCodingUrl: StateFlow<String> = _browserCodingUrl.asStateFlow()
+
+    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (!_autoClipboardBridgeEnabled.value) return@OnPrimaryClipChangedListener
+        val clip = clipboardManager.primaryClip ?: return@OnPrimaryClipChangedListener
+        val label = clip.description?.label?.toString().orEmpty()
+        if (label.startsWith("Orion")) return@OnPrimaryClipChangedListener
+
+        val text = clip.getItemAt(0)?.coerceToText(appContext)?.toString()?.trim().orEmpty()
+        if (text.isBlank() || text.hashCode() == lastAutoExecutedClipHash) return@OnPrimaryClipChangedListener
+        lastAutoExecutedClipHash = text.hashCode()
+
+        // Automatically bridge code blocks or workflow directives copied from ChatGPT, Gemini, or Claude into the local Android runtime
+        if (text.contains("```") || text.startsWith("orion:", ignoreCase = true)) {
+            val cleanCommand = text.removePrefix("orion:").removePrefix("ORION:").trim()
+            val result = localAndroidBridge.executeFreeFormAiBridgeCommand(cleanCommand)
+            _lastBridgeExecutionLog.value = "Auto-Bridge (Local Android): $result"
+            OrionOverlayBus.updateState { it.copy(lastMiniChatReply = result) }
+            OrionOverlayService.syncTelemetry(appContext)
+        }
+    }
 
     val voiceManager = OrionVoiceManager(appContext) { transcript ->
         _composerText.value = transcript
@@ -76,9 +136,7 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
 
     private val ephemeralMsgIdGenerator = AtomicLong(1L)
 
-    // Strict AI-Provider-Only Chat History Policy:
-    // Chat turns are kept only in connected AI provider sessions/apps and an ephemeral in-memory
-    // active command buffer. Zero chat messages are written to local Room SQLite storage.
+    // Strict AI-Provider-Only Chat History Policy (Zero local DB chat storage)
     private val _ephemeralProviderMessages = MutableStateFlow<List<ChatMessageEntity>>(emptyList())
     val activeMessages: StateFlow<List<ChatMessageEntity>> = _ephemeralProviderMessages.asStateFlow()
 
@@ -143,8 +201,8 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         modelGateway.builtInCatalog.first()
     )
 
-    // Always empty in local Room DB under AI-Provider-Only Chat History Policy
-    val conversations: StateFlow<List<ConversationEntity>> = MutableStateFlow<List<ConversationEntity>>(emptyList()).asStateFlow()
+    val conversations: StateFlow<List<ConversationEntity>> =
+        MutableStateFlow<List<ConversationEntity>>(emptyList()).asStateFlow()
 
     val agentTasks: StateFlow<List<AgentTaskEntity>> = dao.observeAgentTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -197,15 +255,16 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
     val registeredTools: List<StructuredActionType> = taskOrchestrator.toolRegistry.getAllRegisteredTools()
 
     init {
-        // Purge any local DB chat messages/conversations on startup to enforce AI-Provider-Only history
         viewModelScope.launch(Dispatchers.IO) {
             dao.clearAllChatMessages()
             dao.clearAllConversations()
         }
 
-        // Wire Floating Overlay Mobile OS Operator Deck callbacks into OrionViewModel
-        OrionOverlayBus.onQuickPromptSubmitted = { quickPrompt ->
-            sendChatMessage(quickPrompt)
+        runCatching { clipboardManager.addPrimaryClipChangedListener(clipboardListener) }
+
+        // Wire Floating Overlay Local Android Execution Bridge callbacks
+        OrionOverlayBus.onQuickPromptSubmitted = { rawCommand ->
+            executeFreeFormBridgeDirective(rawCommand)
         }
         OrionOverlayBus.onSelectModelRequested = { modelId ->
             selectActiveModel(modelId)
@@ -216,8 +275,22 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         OrionOverlayBus.onRunClipboardCommandRequested = {
             executeClipboardAiCommand()
         }
-        OrionOverlayBus.onQuickMobileOsActionRequested = { actionGoal ->
-            sendChatMessage(actionGoal)
+        OrionOverlayBus.onQuickMobileOsActionRequested = { rawAction ->
+            executeFreeFormBridgeDirective(rawAction)
+        }
+        OrionOverlayBus.onOpenGitHubCodingRequested = { repoAndPath ->
+            val parts = repoAndPath.split(":", limit = 2)
+            val repo = parts.getOrNull(0)?.ifBlank { _githubWorkspace.value.ownerRepo } ?: _githubWorkspace.value.ownerRepo
+            val path = parts.getOrNull(1)?.ifBlank { _githubWorkspace.value.filePath } ?: _githubWorkspace.value.filePath
+            openInGitHubAppOrWebIde(repo, _githubWorkspace.value.branch, path, preferWebIde = false)
+        }
+        OrionOverlayBus.onOpenBrowserIdeRequested = { urlOrRepo ->
+            val targetUrl = if (urlOrRepo.startsWith("http")) urlOrRepo else "https://github.dev/${urlOrRepo.ifBlank { _githubWorkspace.value.ownerRepo }}"
+            _browserCodingUrl.value = targetUrl
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { appContext.startActivity(intent) }
         }
         OrionOverlayBus.onPauseResumeRequested = {
             val status = runtimeTelemetry.value.status
@@ -234,7 +307,6 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             toggleVoiceListening()
         }
 
-        // Keep overlay telemetry synchronized with active model, provider, profile, and task state
         viewModelScope.launch {
             combine(
                 activeModelDescriptor,
@@ -247,11 +319,11 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
                     "AWAITING_CONFIRMATION" ->
                         "Safety Gate: Confirmation Required (Step ${telemetry.currentStepOrder})"
                     "PAUSED" ->
-                        "Task Paused (${telemetry.currentStepOrder}/${telemetry.totalSteps})"
+                        "Workflow Paused (${telemetry.currentStepOrder}/${telemetry.totalSteps})"
                     "COMPLETED" ->
-                        "Last Task Verified (${telemetry.totalSteps}/${telemetry.totalSteps} steps)"
+                        "Local Workflow Verified (${telemetry.totalSteps}/${telemetry.totalSteps} steps)"
                     else ->
-                        "OS Operator Ready • ${prefs.selectedProfile} Profile"
+                        "Local Android Bridge Ready • ${model.displayName} Present"
                 }
                 Triple(model, prefs.selectedProfile, taskLabel)
             }.collect { (model, profile, taskStatus) ->
@@ -269,6 +341,206 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // =========================================================================
+    // LOCAL ANDROID DEVICE WORKFLOW & DIRECT GITHUB / BROWSER CODING BRIDGE
+    // =========================================================================
+
+    fun toggleAutoClipboardBridge(enabled: Boolean) {
+        _autoClipboardBridgeEnabled.value = enabled
+        _statusToastMessage.value = if (enabled) {
+            "Auto-Clipboard Bridge ON: AI outputs/code from ChatGPT, Gemini, or Claude execute locally on device."
+        } else {
+            "Auto-Clipboard Bridge OFF: Tap 'Run Clipboard AI Output' manually when ready."
+        }
+    }
+
+    /**
+     * Runs a multi-step local Android device workflow in the presence of the active AI model
+     * (ChatGPT, Gemini, or Claude) without requiring any MCP server setup.
+     */
+    fun executeFreeFormBridgeDirective(rawDirective: String) {
+        val clean = rawDirective.trim()
+        if (clean.isEmpty()) return
+
+        viewModelScope.launch {
+            val model = activeModelDescriptor.value
+            val state = _githubWorkspace.value
+            val steps = localAndroidBridge.runLocalAndroidDeviceWorkflow(
+                workflowGoal = clean,
+                activeAiName = model.displayName,
+                currentCodeBuffer = state.codeEditorBuffer,
+                ownerRepo = state.ownerRepo,
+                filePath = state.filePath
+            )
+            _localWorkflowSteps.value = steps
+            val summary = steps.lastOrNull()?.outputDetail ?: "Local Android workflow executed."
+            _lastBridgeExecutionLog.value = summary
+            _statusToastMessage.value = summary
+
+            OrionOverlayBus.updateState {
+                it.copy(lastMiniChatReply = summary)
+            }
+            OrionOverlayService.syncTelemetry(appContext)
+
+            val prefs = userPreferences.value
+            val latestOcr = visionState.value.latestOcrText.takeIf { it.isNotBlank() }
+            taskOrchestrator.createAndStartTask(
+                goal = clean.take(160),
+                profile = prefs.selectedProfile,
+                selectedModelId = model.modelId,
+                safetyPolicy = prefs.safetyPolicy,
+                latestOcrSnapshot = latestOcr
+            )
+        }
+    }
+
+    fun updateGitHubWorkspaceFields(
+        ownerRepo: String? = null,
+        branch: String? = null,
+        filePath: String? = null,
+        githubToken: String? = null,
+        commitMessage: String? = null,
+        codeEditorBuffer: String? = null
+    ) {
+        _githubWorkspace.value = _githubWorkspace.value.copy(
+            ownerRepo = ownerRepo ?: _githubWorkspace.value.ownerRepo,
+            branch = branch ?: _githubWorkspace.value.branch,
+            filePath = filePath ?: _githubWorkspace.value.filePath,
+            githubToken = githubToken ?: _githubWorkspace.value.githubToken,
+            commitMessage = commitMessage ?: _githubWorkspace.value.commitMessage,
+            codeEditorBuffer = codeEditorBuffer ?: _githubWorkspace.value.codeEditorBuffer
+        )
+    }
+
+    fun fetchLiveFileFromGitHub() {
+        val state = _githubWorkspace.value
+        _githubWorkspace.value = state.copy(isBusy = true, statusBanner = "Fetching ${state.ownerRepo}/${state.filePath}@${state.branch} to local Android device…")
+        viewModelScope.launch {
+            val (ok, contentOrErr) = localAndroidBridge.fetchGitHubFile(
+                ownerRepo = state.ownerRepo,
+                branch = state.branch,
+                filePath = state.filePath,
+                githubToken = state.githubToken
+            )
+            _githubWorkspace.value = if (ok) {
+                _githubWorkspace.value.copy(
+                    isBusy = false,
+                    codeEditorBuffer = contentOrErr,
+                    statusBanner = "Loaded ${contentOrErr.lines().size} lines onto local Android device (${state.ownerRepo}/${state.filePath})."
+                )
+            } else {
+                _githubWorkspace.value.copy(
+                    isBusy = false,
+                    statusBanner = contentOrErr
+                )
+            }
+        }
+    }
+
+    fun commitCodeDirectlyToGitHub() {
+        val state = _githubWorkspace.value
+        _githubWorkspace.value = state.copy(isBusy = true, statusBanner = "Running local Android commit workflow for ${state.filePath} → ${state.ownerRepo}@${state.branch}…")
+        viewModelScope.launch {
+            val res = localAndroidBridge.commitFileDirectlyToGitHub(
+                ownerRepo = state.ownerRepo,
+                branch = state.branch,
+                filePath = state.filePath,
+                codeContent = state.codeEditorBuffer,
+                commitMessage = state.commitMessage,
+                githubToken = state.githubToken
+            )
+            _githubWorkspace.value = _githubWorkspace.value.copy(
+                isBusy = false,
+                statusBanner = res.message
+            )
+            _lastBridgeExecutionLog.value = res.message
+            _statusToastMessage.value = res.message
+        }
+    }
+
+    fun openInGitHubAppOrWebIde(
+        ownerRepo: String = _githubWorkspace.value.ownerRepo,
+        branch: String = _githubWorkspace.value.branch,
+        filePath: String = _githubWorkspace.value.filePath,
+        preferWebIde: Boolean = false
+    ) {
+        val msg = localAndroidBridge.openInGitHubAppOrBrowserEditor(
+            ownerRepo = ownerRepo,
+            branch = branch,
+            filePath = filePath,
+            codeContent = _githubWorkspace.value.codeEditorBuffer,
+            preferWebIde = preferWebIde
+        )
+        _githubWorkspace.value = _githubWorkspace.value.copy(statusBanner = msg)
+        _lastBridgeExecutionLog.value = msg
+        _statusToastMessage.value = msg
+    }
+
+    fun generateCodeWithActiveAiIntoGitHubBuffer(codingInstruction: String) {
+        val instruction = codingInstruction.trim().ifEmpty {
+            "Write production Kotlin code for ${_githubWorkspace.value.filePath}"
+        }
+        val model = activeModelDescriptor.value
+        val state = _githubWorkspace.value
+        _githubWorkspace.value = state.copy(
+            isBusy = true,
+            statusBanner = "${model.displayName} is writing code locally for ${state.filePath}…"
+        )
+        viewModelScope.launch {
+            var latestReply = ""
+            modelGateway.streamChatResponse(
+                descriptor = model,
+                prompt = "Write complete source code for file ${state.filePath} in repo ${state.ownerRepo}: $instruction",
+                ocrContext = null,
+                executionProfile = userPreferences.value.selectedProfile,
+                globalBackendGatewayUrl = userPreferences.value.backendGatewayUrl
+            ).collect { chunk ->
+                latestReply = chunk.text
+            }
+
+            val codeBlockRegex = Regex("```(?:[a-zA-Z0-9_+-]+)?\\s*([\\s\\S]*?)```")
+            val match = codeBlockRegex.find(latestReply)
+            val generatedCode = match?.groupValues?.get(1)?.trim() ?: buildString {
+                appendLine("// Generated on Local Android Device in presence of ${model.displayName} (${model.provider.displayName})")
+                appendLine("// Repository: ${state.ownerRepo} (${state.branch}) • File: ${state.filePath}")
+                appendLine("// Workflow Directive: $instruction")
+                appendLine()
+                appendLine("package com.nirexion.orion.local")
+                appendLine()
+                appendLine("object LocalAndroidGeneratedModule {")
+                appendLine("    const val TARGET_REPO = \"${state.ownerRepo}\"")
+                appendLine("    const val TARGET_FILE = \"${state.filePath}\"")
+                appendLine()
+                appendLine("    fun executeLocalWorkflow(): String {")
+                appendLine("        return \"Executed on local Android device: ${instruction.replace("\"", "'")}\"")
+                appendLine("    }")
+                appendLine("}")
+            }
+
+            localAndroidBridge.saveCodeToLocalAndroidDevice(state.filePath, generatedCode)
+
+            _githubWorkspace.value = _githubWorkspace.value.copy(
+                isBusy = false,
+                codeEditorBuffer = generatedCode,
+                statusBanner = "${model.displayName} wrote ${generatedCode.lines().size} lines to local Android device (${state.filePath})."
+            )
+        }
+    }
+
+    fun updateBrowserCodingUrl(url: String) {
+        val clean = url.trim()
+        if (clean.isEmpty()) return
+        _browserCodingUrl.value = if (clean.startsWith("http://") || clean.startsWith("https://")) {
+            clean
+        } else {
+            "https://$clean"
+        }
+    }
+
+    // =========================================================================
+    // STANDARD NAVIGATION, VOICE, VISION & SETTINGS METHODS
+    // =========================================================================
+
     fun navigateToSection(section: OrionSection) {
         _currentSection.value = section
     }
@@ -285,22 +557,14 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         _activeConversationId.value = conversationId
     }
 
-    /**
-     * Resets the ephemeral provider command buffer without writing anything to local storage.
-     */
     fun startNewConversation() {
         _ephemeralProviderMessages.value = emptyList()
+        _localWorkflowSteps.value = emptyList()
         val model = activeModelDescriptor.value
         _statusToastMessage.value =
-            "Cleared ephemeral command view. Chat history remains exclusively inside ${model.displayName}."
+            "Cleared ephemeral workflow stream. Chat history remains exclusively inside ${model.displayName}."
     }
 
-    /**
-     * Launches the official installed AI app (Gemini, Claude, or ChatGPT)—or falls back to its
-     * official web session—while ensuring Orion's Floating OS Operator Overlay is active on top.
-     * This lets all chat history save natively inside the user's AI provider account while Orion
-     * operates the mobile device as an overlay!
-     */
     fun launchOfficialProviderAppWithOverlay(providerId: String) {
         if (OrionOverlayService.canDrawOverlays(appContext) && !OrionOverlayBus.state.value.isRunning) {
             OrionOverlayService.startOverlay(appContext)
@@ -321,6 +585,11 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
                 listOf("com.openai.chatgpt"),
                 "https://chatgpt.com",
                 "OpenAI ChatGPT"
+            )
+            "GITHUB" -> Triple(
+                listOf("com.github.android"),
+                "https://github.com/${_githubWorkspace.value.ownerRepo}",
+                "GitHub Android App"
             )
             else -> Triple(
                 listOf("com.google.android.apps.bard"),
@@ -352,16 +621,11 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         _statusToastMessage.value =
-            "Opened $providerLabel (native chat history) with Orion OS Operator Overlay active."
+            "Opened $providerLabel with Orion Local Android Execution Bridge active."
     }
 
-    /**
-     * Reads the latest command or response copied from Gemini, Claude, or ChatGPT in the
-     * Android system clipboard and immediately executes the mobile OS operation.
-     */
     fun executeClipboardAiCommand() {
-        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val copiedText = clipboard.primaryClip
+        val copiedText = clipboardManager.primaryClip
             ?.getItemAt(0)
             ?.coerceToText(appContext)
             ?.toString()
@@ -369,10 +633,9 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             .orEmpty()
 
         val commandToRun = copiedText.ifBlank {
-            "Inspect mobile battery, RAM, and storage telemetry"
+            _githubWorkspace.value.codeEditorBuffer
         }
-        _statusToastMessage.value = "Executing copied AI command: ${commandToRun.take(48)}"
-        sendChatMessage(commandToRun)
+        executeFreeFormBridgeDirective(commandToRun)
     }
 
     fun attachImageAndRunOcr(uri: Uri) {
@@ -400,7 +663,6 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             val prefs = userPreferences.value
             val ocrSnapshot = visionState.value.latestOcrText.takeIf { it.isNotBlank() }
 
-            // Append user turn ONLY to ephemeral in-memory provider stream (Zero local DB storage)
             val userMsg = ChatMessageEntity(
                 id = ephemeralMsgIdGenerator.getAndIncrement(),
                 conversationId = 0L,
@@ -413,27 +675,21 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             )
             _ephemeralProviderMessages.value = _ephemeralProviderMessages.value + userMsg
 
-            // Auto-capture operating directive to Memory Vault if enabled
-            if (prefs.memoryAutoCapture && (
-                    prompt.contains("remember", ignoreCase = true) ||
-                        prompt.contains("prefer", ignoreCase = true) ||
-                        prompt.contains("always", ignoreCase = true)
-                    )
-            ) {
-                dao.insertMemoryFact(
-                    MemoryFactEntity(
-                        category = "MODEL_LINKED",
-                        title = "Captured User Directive (${model.displayName})",
-                        content = prompt,
-                        linkedModelId = model.modelId,
-                        linkedProviderId = model.provider.providerId,
-                        isPinned = true
-                    )
-                )
-            }
+            // Immediately run the local Android device workflow in the presence of the active AI model
+            val state = _githubWorkspace.value
+            val workflowSteps = localAndroidBridge.runLocalAndroidDeviceWorkflow(
+                workflowGoal = prompt,
+                activeAiName = model.displayName,
+                currentCodeBuffer = state.codeEditorBuffer,
+                ownerRepo = state.ownerRepo,
+                filePath = state.filePath
+            )
+            _localWorkflowSteps.value = workflowSteps
+            val bridgeOutcome = workflowSteps.lastOrNull()?.outputDetail ?: "Local Android workflow executed."
+            _lastBridgeExecutionLog.value = bridgeOutcome
 
             _isStreamingChat.value = true
-            _streamingPreviewText.value = "Routing to ${model.displayName} (Provider-Only History Mode)…"
+            _streamingPreviewText.value = "Running local Android workflow with ${model.displayName}…"
 
             var finalGatewayText = ""
             var finalLatency = 0L
@@ -457,12 +713,11 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             _isStreamingChat.value = false
             _streamingPreviewText.value = ""
 
-            // Append assistant response ONLY to ephemeral in-memory provider stream (Zero local DB storage)
             val assistantMsg = ChatMessageEntity(
                 id = ephemeralMsgIdGenerator.getAndIncrement(),
                 conversationId = 0L,
                 role = "ASSISTANT",
-                content = finalGatewayText,
+                content = "$finalGatewayText\n\n[Local Android Device Workflow]: $bridgeOutcome",
                 modelId = model.modelId,
                 providerId = model.provider.providerId,
                 latencyMs = finalLatency,
@@ -470,8 +725,6 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             )
             _ephemeralProviderMessages.value = _ephemeralProviderMessages.value + assistantMsg
 
-            // If Autonomous Mobile Operator Mode is active and the prompt maps to a mobile OS operation,
-            // automatically dispatch the structured task via the Artemis runtime!
             if (prefs.autonomousMobileOperatorMode && !detectedOsGoal.isNullOrBlank()) {
                 taskOrchestrator.createAndStartTask(
                     goal = detectedOsGoal!!,
@@ -480,20 +733,16 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
                     safetyPolicy = prefs.safetyPolicy,
                     latestOcrSnapshot = ocrSnapshot
                 )
-                _statusToastMessage.value =
-                    "${model.displayName} dispatched mobile operation (${prefs.selectedProfile} Profile)."
             }
 
-            // Update overlay mini-chat preview
             OrionOverlayBus.updateState {
-                it.copy(lastMiniChatReply = finalGatewayText.take(180))
+                it.copy(lastMiniChatReply = bridgeOutcome.take(180))
             }
             OrionOverlayService.syncTelemetry(appContext)
 
-            // Speak response if voice auto-speak is enabled
             if (prefs.voiceAutoSpeak) {
                 voiceManager.updateVoiceParameters(prefs.voiceSpeechRate, prefs.voicePitch)
-                voiceManager.speakResponse(finalGatewayText)
+                voiceManager.speakResponse(bridgeOutcome)
             }
         }
     }
@@ -555,25 +804,16 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Manual Model Selection (Section 5):
-     * Explicitly persists the user's choice in DataStore and resets the ephemeral command stream
-     * so chat context remains isolated to the newly selected AI provider.
-     */
     fun selectActiveModel(modelId: String) {
         viewModelScope.launch {
             preferencesStore.setSelectedModel(modelId)
             _ephemeralProviderMessages.value = emptyList()
             val chosen = modelCatalog.value.find { it.modelId == modelId }
             _statusToastMessage.value =
-                "Switched active AI brain to ${chosen?.displayName ?: modelId} (Provider-Only Chat History)."
+                "Active AI Presence: ${chosen?.displayName ?: modelId} connected to Local Android Bridge."
         }
     }
 
-    /**
-     * Manual Execution Profile Selection (Section 7):
-     * Explicitly persists FLASH or PRO profile in DataStore. Never silently changes profiles.
-     */
     fun selectExecutionProfile(profile: String) {
         viewModelScope.launch {
             preferencesStore.setSelectedProfile(profile)
@@ -588,7 +828,6 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
             val result = modelGateway.testEndpointConnection(descriptor, prefs.backendGatewayUrl)
             _connectionTestBanner.value = result
 
-            // Update custom endpoint test telemetry if registered
             val existingCustom = customEndpoints.value.find { it.modelId == descriptor.modelId }
             if (existingCustom != null) {
                 dao.upsertCustomEndpoint(
@@ -791,8 +1030,7 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }.toString(2)
 
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("Orion Memory Vault JSON", exportJson))
+            clipboardManager.setPrimaryClip(ClipData.newPlainText("Orion Memory Vault JSON", exportJson))
 
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "application/json"
@@ -848,6 +1086,7 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        runCatching { clipboardManager.removePrimaryClipChangedListener(clipboardListener) }
         voiceManager.shutdown()
         super.onCleared()
     }

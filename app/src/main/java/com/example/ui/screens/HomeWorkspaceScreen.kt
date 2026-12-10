@@ -108,6 +108,11 @@ fun HomeWorkspaceScreen(
     val telemetry by viewModel.runtimeTelemetry.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val overlayState by viewModel.overlayState.collectAsStateWithLifecycle()
+    val autoClipboardBridgeEnabled by viewModel.autoClipboardBridgeEnabled.collectAsStateWithLifecycle()
+    val lastBridgeExecutionLog by viewModel.lastBridgeExecutionLog.collectAsStateWithLifecycle()
+    val githubWorkspace by viewModel.githubWorkspace.collectAsStateWithLifecycle()
+    val localWorkflowSteps by viewModel.localWorkflowSteps.collectAsStateWithLifecycle()
+    val browserCodingUrl by viewModel.browserCodingUrl.collectAsStateWithLifecycle()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -124,13 +129,6 @@ fun HomeWorkspaceScreen(
             viewModel.toggleVoiceListening()
         }
     }
-
-    val contextualSuggestions = listOf(
-        "Explain how Flash vs Pro execution profiles operate",
-        "Search Android developer docs for MediaProjection OCR",
-        "Set a 2 minute focus timer via Artemis runtime",
-        "Inspect current screen OCR and stage summary in clipboard"
-    )
 
     Column(
         modifier = modifier
@@ -354,113 +352,77 @@ fun HomeWorkspaceScreen(
                 }
             }
 
-            // Connected AI Mobile Operator Control Deck (Gemini, Claude, ChatGPT + 20 Mobile OS Actions)
+            // Unified AI ↔ Local Android Device Workflow & Direct GitHub/Browser Coding Bridge
             item {
                 MobileOsControlDeck(
                     activeModelId = activeModel.modelId,
                     activeModelDisplayName = activeModel.displayName,
                     autonomousModeEnabled = prefs.autonomousMobileOperatorMode,
+                    autoClipboardBridgeEnabled = autoClipboardBridgeEnabled,
+                    lastBridgeExecutionLog = lastBridgeExecutionLog,
+                    githubWorkspace = githubWorkspace,
+                    localWorkflowSteps = localWorkflowSteps,
+                    browserCodingUrl = browserCodingUrl,
                     onSelectModel = { viewModel.selectActiveModel(it) },
                     onToggleAutonomousMode = { viewModel.updateAutonomousOperatorMode(it) },
+                    onToggleAutoClipboardBridge = { viewModel.toggleAutoClipboardBridge(it) },
                     onExecuteMobileCommand = { command ->
-                        viewModel.sendChatMessage(command)
+                        viewModel.executeFreeFormBridgeDirective(command)
                     },
                     onLaunchOfficialProviderWithOverlay = { providerId ->
                         viewModel.launchOfficialProviderAppWithOverlay(providerId)
                     },
                     onRunClipboardAiCommand = {
                         viewModel.executeClipboardAiCommand()
+                    },
+                    onUpdateGitHubFields = { repo, branch, path, token, msg, code ->
+                        viewModel.updateGitHubWorkspaceFields(repo, branch, path, token, msg, code)
+                    },
+                    onFetchGitHubFile = { viewModel.fetchLiveFileFromGitHub() },
+                    onCommitGitHubFile = { viewModel.commitCodeDirectlyToGitHub() },
+                    onOpenInGitHubAppOrWebIde = { preferWebIde ->
+                        viewModel.openInGitHubAppOrWebIde(preferWebIde = preferWebIde)
+                    },
+                    onAiGenerateCodeIntoBuffer = { instruction ->
+                        viewModel.generateCodeWithActiveAiIntoGitHubBuffer(instruction)
+                    },
+                    onUpdateBrowserUrl = { url ->
+                        viewModel.updateBrowserCodingUrl(url)
                     }
                 )
             }
 
-            // Contextual AI Suggestions & Recent Conversations Bar
+            // Ephemeral Local Device Workflow Stream Header
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "LIVE AI ↔ LOCAL ANDROID DEVICE EXECUTION STREAM (ZERO LOCAL DB CHATS)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = OrionPrimaryCyan
+                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .testTag("new_conversation_button")
+                            .clickable { viewModel.startNewConversation() }
+                            .padding(4.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Clear Stream",
+                            tint = OrionPrimaryCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "CONTEXTUAL SUGGESTIONS",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "Reset Stream",
+                            style = MaterialTheme.typography.labelSmall,
                             color = OrionPrimaryCyan
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .testTag("new_conversation_button")
-                                .clickable { viewModel.startNewConversation() }
-                                .padding(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "New Session",
-                                tint = OrionPrimaryCyan,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "New Session",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = OrionPrimaryCyan
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        contextualSuggestions.forEachIndexed { idx, suggestion ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = OrionSecondaryBackground.copy(alpha = 0.9f),
-                                border = BorderStroke(1.dp, OrionGlassBorder),
-                                modifier = Modifier
-                                    .testTag("suggestion_chip_$idx")
-                                    .clickable { viewModel.sendChatMessage(suggestion) }
-                            ) {
-                                Text(
-                                    text = suggestion,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = OrionTextPrimary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (conversations.size > 1) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            conversations.take(6).forEach { conv ->
-                                val isSelected = conv.id == (activeConversationId ?: conversations.firstOrNull()?.id)
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isSelected) OrionPrimaryCyan.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.03f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) OrionPrimaryCyan else OrionGlassBorder
-                                    ),
-                                    modifier = Modifier.clickable { viewModel.selectConversation(conv.id) }
-                                ) {
-                                    Text(
-                                        text = "${conv.title.take(24)} (${conv.providerId})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isSelected) OrionPrimaryCyan else OrionTextSecondary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
