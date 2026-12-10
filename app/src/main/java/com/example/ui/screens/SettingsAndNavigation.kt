@@ -27,8 +27,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BubbleChart
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -74,15 +77,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.overlay.OrionOverlayService
 import com.example.ui.OrionSection
 import com.example.ui.OrionViewModel
-import com.example.ui.components.OrionCapabilityChip
 import com.example.ui.components.OrionGlassPanel
 import com.example.ui.components.OrionStatusBadge
 import com.example.ui.theme.OrionBackground
+import com.example.ui.theme.OrionElectricBlue
+import com.example.ui.theme.OrionElevatedSurface
 import com.example.ui.theme.OrionGlassBorder
 import com.example.ui.theme.OrionPrimaryCyan
 import com.example.ui.theme.OrionSecondaryBackground
@@ -90,8 +95,16 @@ import com.example.ui.theme.OrionSecondaryViolet
 import com.example.ui.theme.OrionStatusError
 import com.example.ui.theme.OrionStatusVerified
 import com.example.ui.theme.OrionStatusWarning
+import com.example.ui.theme.OrionTextMuted
 import com.example.ui.theme.OrionTextPrimary
 import com.example.ui.theme.OrionTextSecondary
+
+private val PrimaryNavigationSections = listOf(
+    OrionSection.HOME,
+    OrionSection.MODELS,
+    OrionSection.VISION,
+    OrionSection.SETTINGS
+)
 
 @Composable
 fun OrionRootWorkspace(
@@ -180,40 +193,51 @@ private fun OrionBottomNavigationBar(
     currentSection: OrionSection,
     onSelectSection: (OrionSection) -> Unit
 ) {
-    NavigationBar(
-        containerColor = OrionSecondaryBackground.copy(alpha = 0.96f),
-        contentColor = OrionTextPrimary,
-        tonalElevation = 0.dp,
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(OrionBackground)
             .navigationBarsPadding()
     ) {
-        OrionSection.entries.forEach { section ->
-            val selected = section == currentSection
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onSelectSection(section) },
-                icon = {
-                    Icon(
-                        imageVector = sectionIcon(section),
-                        contentDescription = section.label
-                    )
-                },
-                label = {
-                    Text(
-                        text = section.label,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = OrionPrimaryCyan,
-                    selectedTextColor = OrionPrimaryCyan,
-                    indicatorColor = OrionPrimaryCyan.copy(alpha = 0.16f),
-                    unselectedIconColor = OrionTextSecondary,
-                    unselectedTextColor = OrionTextSecondary
-                ),
-                modifier = Modifier.testTag("nav_tab_${section.route}")
-            )
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = OrionGlassBorder
+        )
+        NavigationBar(
+            containerColor = OrionBackground,
+            contentColor = OrionTextPrimary,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            PrimaryNavigationSections.forEach { section ->
+                val selected = section == currentSection ||
+                    (section == OrionSection.SETTINGS &&
+                        (currentSection == OrionSection.AGENT || currentSection == OrionSection.MEMORY))
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onSelectSection(section) },
+                    icon = {
+                        Icon(
+                            imageVector = sectionIcon(section),
+                            contentDescription = section.label
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = section.label,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = OrionPrimaryCyan,
+                        selectedTextColor = OrionTextPrimary,
+                        indicatorColor = OrionElectricBlue.copy(alpha = 0.22f),
+                        unselectedIconColor = OrionTextMuted,
+                        unselectedTextColor = OrionTextMuted
+                    ),
+                    modifier = Modifier.testTag("nav_tab_${section.route}")
+                )
+            }
         }
     }
 }
@@ -224,7 +248,7 @@ private fun OrionSideNavigationRail(
     onSelectSection: (OrionSection) -> Unit
 ) {
     NavigationRail(
-        containerColor = OrionSecondaryBackground.copy(alpha = 0.96f),
+        containerColor = OrionBackground,
         contentColor = OrionTextPrimary,
         header = {
             Icon(
@@ -233,12 +257,14 @@ private fun OrionSideNavigationRail(
                 tint = OrionPrimaryCyan,
                 modifier = Modifier
                     .padding(vertical = 12.dp)
-                    .size(28.dp)
+                    .size(26.dp)
             )
         }
     ) {
-        OrionSection.entries.forEach { section ->
-            val selected = section == currentSection
+        PrimaryNavigationSections.forEach { section ->
+            val selected = section == currentSection ||
+                (section == OrionSection.SETTINGS &&
+                    (currentSection == OrionSection.AGENT || currentSection == OrionSection.MEMORY))
             NavigationRailItem(
                 selected = selected,
                 onClick = { onSelectSection(section) },
@@ -256,10 +282,10 @@ private fun OrionSideNavigationRail(
                 },
                 colors = NavigationRailItemDefaults.colors(
                     selectedIconColor = OrionPrimaryCyan,
-                    selectedTextColor = OrionPrimaryCyan,
-                    indicatorColor = OrionPrimaryCyan.copy(alpha = 0.16f),
-                    unselectedIconColor = OrionTextSecondary,
-                    unselectedTextColor = OrionTextSecondary
+                    selectedTextColor = OrionTextPrimary,
+                    indicatorColor = OrionElectricBlue.copy(alpha = 0.22f),
+                    unselectedIconColor = OrionTextMuted,
+                    unselectedTextColor = OrionTextMuted
                 ),
                 modifier = Modifier.testTag("nav_rail_${section.route}")
             )
@@ -294,19 +320,71 @@ fun SettingsAndSecurityScreen(
         modifier = modifier
             .fillMaxSize()
             .background(OrionBackground)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 18.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(bottom = 28.dp)
     ) {
-        // 1. FLOATING ORION ASSISTANT (WindowManager TYPE_APPLICATION_OVERLAY)
+        // Minimalist Header
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp)
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = OrionTextPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                OrionStatusBadge(
+                    text = if (overlayState.isRunning) "Bridge Live" else "Standby",
+                    color = if (overlayState.isRunning) OrionStatusVerified else OrionPrimaryCyan
+                )
+            }
+        }
+
+        // Quick Workspace Links (Agent Runtime Trace & Memory Directives)
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SettingsShortcutCard(
+                    title = "Workflow Trace",
+                    subtitle = "Local execution log",
+                    icon = Icons.Default.Psychology,
+                    onClick = { viewModel.navigateToSection(OrionSection.AGENT) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("open_agent_trace_button")
+                )
+                SettingsShortcutCard(
+                    title = "Memory Vault",
+                    subtitle = "Saved directives",
+                    icon = Icons.Default.Storage,
+                    onClick = { viewModel.navigateToSection(OrionSection.MEMORY) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("open_memory_vault_button")
+                )
+            }
+        }
+
+        // 1. Floating Overlay Bridge
         item {
             OrionGlassPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 840.dp),
                 isHighlighted = overlayState.isRunning,
-                cornerRadius = 18.dp
+                cornerRadius = 20.dp
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -314,103 +392,112 @@ fun SettingsAndSecurityScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.BubbleChart,
-                            contentDescription = null,
-                            tint = OrionPrimaryCyan
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = OrionElectricBlue.copy(alpha = 0.16f),
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.BubbleChart,
+                                    contentDescription = null,
+                                    tint = OrionPrimaryCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "FLOATING ORION OVERLAY ASSISTANT",
+                                text = "Floating Bridge",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = OrionTextPrimary
                             )
                             Text(
-                                text = "WindowManager • TYPE_APPLICATION_OVERLAY",
+                                text = "Float over ChatGPT, Gemini, Claude & GitHub",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = OrionTextSecondary
                             )
                         }
                     }
                     OrionStatusBadge(
-                        text = if (overlayState.isRunning) "ACTIVE" else if (canDrawOverlay) "PERMISSION GRANTED" else "PERMISSION REQUIRED",
+                        text = if (overlayState.isRunning) "Active" else if (canDrawOverlay) "Ready" else "Needed",
                         color = if (overlayState.isRunning || canDrawOverlay) OrionStatusVerified else OrionStatusWarning
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                Text(
-                    text = "Provides a draggable collapsed Orion energy orb and expandable translucent mini-chat over other apps. Never records screen or interacts with third-party apps without explicit consent.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OrionTextSecondary
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (!canDrawOverlay) {
-                        Button(
-                            onClick = {
-                                val intent = Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}")
-                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                                runCatching { context.startActivity(intent) }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = OrionStatusWarning,
-                                contentColor = Color(0xFF031421)
-                            ),
-                            modifier = Modifier.testTag("request_overlay_permission_button")
-                        ) {
-                            Text("Grant Overlay Permission")
-                        }
-                    } else if (!overlayState.isRunning) {
-                        Button(
-                            onClick = { OrionOverlayService.startOverlay(context) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = OrionPrimaryCyan,
-                                contentColor = Color(0xFF031421)
-                            ),
-                            modifier = Modifier.testTag("start_floating_overlay_button")
-                        ) {
-                            Text("Launch Floating Orion Orb")
-                        }
-                    } else {
-                        Button(
-                            onClick = { OrionOverlayService.stopOverlay(context) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = OrionStatusError,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier.testTag("stop_floating_overlay_button")
-                        ) {
-                            Text("Close Floating Orion Orb")
-                        }
+                if (!canDrawOverlay) {
+                    Button(
+                        onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                            runCatching { context.startActivity(intent) }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OrionStatusWarning,
+                            contentColor = Color(0xFF05070E)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("request_overlay_permission_button")
+                    ) {
+                        Text("Grant Overlay Permission")
+                    }
+                } else if (!overlayState.isRunning) {
+                    Button(
+                        onClick = { OrionOverlayService.startOverlay(context) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OrionElectricBlue,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("start_floating_overlay_button")
+                    ) {
+                        Text("Launch Floating Bridge")
+                    }
+                } else {
+                    Button(
+                        onClick = { OrionOverlayService.stopOverlay(context) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OrionStatusError,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("stop_floating_overlay_button")
+                    ) {
+                        Text("Stop Floating Bridge")
                     }
                 }
             }
         }
 
-        // 2. ARTEMIS ACTION SAFETY & PERMISSION POLICY
+        // 2. Action Safety Policy
         item {
             OrionGlassPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 840.dp),
-                cornerRadius = 16.dp
+                cornerRadius = 20.dp
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Default.Security,
                         contentDescription = null,
-                        tint = OrionStatusVerified
+                        tint = OrionStatusVerified,
+                        modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "AGENT ACTION SAFETY & CONFIRMATION POLICY",
+                        text = "Action Safety Policy",
                         style = MaterialTheme.typography.titleMedium,
                         color = OrionTextPrimary
                     )
@@ -421,27 +508,30 @@ fun SettingsAndSecurityScreen(
                 val policies = listOf(
                     Triple(
                         "AUTO_SAFE_CONFIRM_SENSITIVE",
-                        "Auto-Run Safe Intents & Confirm Sensitive Actions (Recommended)",
-                        "Runs read-only/search/URL/clipboard intents automatically; pauses for user approval before sharing, timers, or settings."
+                        "Auto-run safe actions (Recommended)",
+                        "Runs local browser, code, and read actions automatically; confirms sensitive actions."
                     ),
                     Triple(
                         "CONFIRM_ALL",
-                        "Require Manual Approval Before Every Step",
-                        "Gates every single agent action behind an inline confirmation card."
+                        "Confirm every step",
+                        "Requires manual approval before executing any local workflow step."
                     ),
                     Triple(
                         "DRY_RUN",
-                        "Dry-Run Simulation & Schema Validation Only",
-                        "Validates structured action payloads and intent resolution without launching external activities."
+                        "Dry-run only",
+                        "Validates steps without launching apps or modifying device settings."
                     )
                 )
 
                 policies.forEach { (code, title, desc) ->
                     val selected = prefs.safetyPolicy == code
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) OrionPrimaryCyan.copy(alpha = 0.14f) else OrionSecondaryBackground,
-                        border = BorderStroke(1.dp, if (selected) OrionPrimaryCyan else OrionGlassBorder),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) OrionElectricBlue.copy(alpha = 0.16f) else OrionElevatedSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) OrionPrimaryCyan else OrionGlassBorder
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
@@ -466,13 +556,13 @@ fun SettingsAndSecurityScreen(
             }
         }
 
-        // 3. VOICE ENGINE & SPEECH SYNTHESIS SETTINGS
+        // 3. Voice System
         item {
             OrionGlassPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 840.dp),
-                cornerRadius = 16.dp
+                cornerRadius = 20.dp
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -481,12 +571,12 @@ fun SettingsAndSecurityScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "VOICE SYSTEM (STT & INTERRUPTIBLE TTS)",
+                            text = "Voice Replies",
                             style = MaterialTheme.typography.titleMedium,
                             color = OrionTextPrimary
                         )
                         Text(
-                            text = "Automatically speak Orion responses using Android-native TextToSpeech.",
+                            text = "Speak responses with Android TTS",
                             style = MaterialTheme.typography.bodySmall,
                             color = OrionTextSecondary
                         )
@@ -503,9 +593,9 @@ fun SettingsAndSecurityScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "Speech Rate: ${"%.2f".format(speechRateSlider)}x",
+                    text = "Speed ${"%.2f".format(speechRateSlider)}x",
                     style = MaterialTheme.typography.labelSmall,
-                    color = OrionPrimaryCyan
+                    color = OrionTextSecondary
                 )
                 Slider(
                     value = speechRateSlider,
@@ -516,14 +606,14 @@ fun SettingsAndSecurityScreen(
                     valueRange = 0.6f..1.6f,
                     colors = SliderDefaults.colors(
                         thumbColor = OrionPrimaryCyan,
-                        activeTrackColor = OrionPrimaryCyan
+                        activeTrackColor = OrionElectricBlue
                     )
                 )
 
                 Text(
-                    text = "Voice Pitch: ${"%.2f".format(voicePitchSlider)}x",
+                    text = "Pitch ${"%.2f".format(voicePitchSlider)}x",
                     style = MaterialTheme.typography.labelSmall,
-                    color = OrionSecondaryViolet
+                    color = OrionTextSecondary
                 )
                 Slider(
                     value = voicePitchSlider,
@@ -540,57 +630,119 @@ fun SettingsAndSecurityScreen(
 
                 OutlinedButton(
                     onClick = {
-                        viewModel.speakMessageContent("Orion voice synthesis calibrated and ready.")
+                        viewModel.speakMessageContent("Orion voice ready.")
                     },
-                    border = BorderStroke(1.dp, OrionPrimaryCyan)
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, OrionGlassBorder)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = null,
-                        tint = OrionPrimaryCyan
+                        tint = OrionPrimaryCyan,
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Test Voice Output", color = OrionPrimaryCyan)
+                    Text("Test Voice", color = OrionTextPrimary)
                 }
             }
         }
 
-        // 4. SECURE BACKEND GATEWAY & PRIVACY ARCHITECTURE
+        // 4. Connected AI Apps & Provider-Only History
         item {
             OrionGlassPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 840.dp),
-                cornerRadius = 16.dp
+                cornerRadius = 20.dp
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Connected AI Apps",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = OrionTextPrimary
+                        )
+                        Text(
+                            text = "Chat history stays inside your AI accounts only — zero local chat storage.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OrionTextSecondary
+                        )
+                    }
+                    OrionStatusBadge(
+                        text = "Provider Only",
+                        color = OrionStatusVerified
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("OPENAI") },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, OrionGlassBorder),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("ChatGPT", color = OrionTextPrimary, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("GEMINI") },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, OrionGlassBorder),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Gemini", color = OrionTextPrimary, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("ANTHROPIC") },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, OrionGlassBorder),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Claude", color = OrionTextPrimary, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        // 5. Gateway & Privacy
+        item {
+            OrionGlassPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp),
+                cornerRadius = 20.dp
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Default.CloudSync,
                         contentDescription = null,
-                        tint = OrionPrimaryCyan
+                        tint = OrionPrimaryCyan,
+                        modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "SECURE BACKEND GATEWAY & PRIVACY CONTROLS",
+                        text = "Custom Gateway & Privacy",
                         style = MaterialTheme.typography.titleMedium,
                         color = OrionTextPrimary
                     )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OrionCapabilityChip("Zero Embedded APK API Keys", true, OrionStatusVerified)
-                    OrionCapabilityChip("No Unrestricted AccessibilityService", true, OrionStatusVerified)
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 OutlinedTextField(
                     value = backendUrlInput,
                     onValueChange = { backendUrlInput = it },
-                    label = { Text("Optional Secure Backend Gateway Base URL") },
-                    placeholder = { Text("https://gateway.nirexion.example.com/v1/chat/completions") },
+                    label = { Text("Optional Gateway URL") },
+                    placeholder = { Text("https://api.example.com/v1/chat/completions") },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("backend_gateway_url_input"),
@@ -600,7 +752,7 @@ fun SettingsAndSecurityScreen(
                     )
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -609,12 +761,12 @@ fun SettingsAndSecurityScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Auto-Capture Directives to Local Room Vault",
+                            text = "Auto-Save Directives",
                             style = MaterialTheme.typography.bodyMedium,
                             color = OrionTextPrimary
                         )
                         Text(
-                            text = "Automatically pins messages containing 'remember', 'prefer', or 'always'.",
+                            text = "Pin messages with 'remember' or 'always'",
                             style = MaterialTheme.typography.bodySmall,
                             color = OrionTextSecondary
                         )
@@ -634,12 +786,12 @@ fun SettingsAndSecurityScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Optional Backend Memory Synchronization",
+                            text = "Optional Gateway Sync",
                             style = MaterialTheme.typography.bodyMedium,
                             color = OrionTextPrimary
                         )
                         Text(
-                            text = "Orion remains 100% functional offline using local Room & DataStore.",
+                            text = "Works offline by default",
                             style = MaterialTheme.typography.bodySmall,
                             color = OrionTextSecondary
                         )
@@ -650,87 +802,90 @@ fun SettingsAndSecurityScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Button(
                     onClick = {
                         viewModel.updateBackendGatewaySettings(backendUrlInput, cloudSyncToggle)
                     },
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = OrionPrimaryCyan,
-                        contentColor = Color(0xFF031421)
+                        containerColor = OrionElectricBlue,
+                        contentColor = Color.White
                     ),
-                    modifier = Modifier.testTag("save_backend_settings_button")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("save_backend_settings_button")
                 ) {
-                    Text("Save Gateway & Sync Configuration")
+                    Text("Save Configuration")
                 }
             }
         }
+    }
+}
 
-        // 5. GITHUB ACTIONS APK BUILD WORKFLOW & AI CONNECTION GUIDE
-        item {
-            OrionGlassPanel(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 840.dp),
-                cornerRadius = 16.dp
+@Composable
+private fun SettingsShortcutCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = OrionSecondaryBackground,
+        border = BorderStroke(1.dp, OrionGlassBorder),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = CircleShape,
+                    color = OrionElectricBlue.copy(alpha = 0.16f),
+                    modifier = Modifier.size(34.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "GITHUB ACTIONS APK WORKFLOW & CONNECTION GUIDE",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = OrionTextPrimary
-                        )
-                        Text(
-                            text = ".github/workflows/android-build.yml • Debug + Release APK Artifacts",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = OrionTextSecondary
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = OrionPrimaryCyan,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    OrionStatusBadge(
-                        text = "CI/CD READY",
-                        color = OrionStatusVerified
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = OrionTextPrimary,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OrionTextSecondary,
+                        maxLines = 1
                     )
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Text(
-                    text = "1. Connect AI Models (Provider-Only Chat History): Tap 'Gemini App + Overlay', 'Claude App + Overlay', or 'ChatGPT App + Overlay' on the Home screen or inside the Floating Overlay to use your native AI account history while Orion operates the phone, or configure custom REST/Ollama endpoints in the Models tab.\n" +
-                        "2. Operate Mobile via Overlay: Expand the floating ORION OS orb to toggle Flashlight, Volume, Wi-Fi/BT panels, run copied AI commands from the clipboard, or trigger calls, SMS, alarms, timers, and Maps navigation.\n" +
-                        "3. Build APKs on GitHub: Push to GitHub or trigger 'Orion Android APK Build (Debug & Release)' in the Actions tab to download 'orion-debug-apk' and 'orion-release-apk'.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OrionTextSecondary
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("GEMINI") },
-                        border = BorderStroke(1.dp, OrionPrimaryCyan)
-                    ) {
-                        Text("Connect Gemini", color = OrionPrimaryCyan)
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("ANTHROPIC") },
-                        border = BorderStroke(1.dp, OrionSecondaryViolet)
-                    ) {
-                        Text("Connect Claude", color = OrionSecondaryViolet)
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.launchOfficialProviderAppWithOverlay("OPENAI") },
-                        border = BorderStroke(1.dp, OrionStatusVerified)
-                    ) {
-                        Text("Connect ChatGPT", color = OrionStatusVerified)
-                    }
-                }
             }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = OrionTextMuted,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

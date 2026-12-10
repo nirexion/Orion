@@ -34,10 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -45,10 +43,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.ui.theme.OrionElevatedSurface
+import com.example.ui.theme.OrionAmbientGlowBlue
 import com.example.ui.theme.OrionElectricBlue
 import com.example.ui.theme.OrionGlassBorder
-import com.example.ui.theme.OrionGlassBorderActive
 import com.example.ui.theme.OrionGlassHighlight
 import com.example.ui.theme.OrionGlassSurface
 import com.example.ui.theme.OrionPrimaryCyan
@@ -59,44 +56,45 @@ import com.example.ui.theme.OrionStatusVerified
 import com.example.ui.theme.OrionStatusWarning
 import com.example.ui.theme.OrionTextPrimary
 import com.example.ui.theme.OrionTextSecondary
-import kotlin.math.cos
-import kotlin.math.sin
 
 enum class OrionOrbState(val label: String) {
-    IDLE("STANDBY"),
-    LISTENING("VOICE CAPTURE"),
-    THINKING("NEURAL INFERENCE"),
-    EXECUTING_FLASH("FLASH RUNTIME"),
-    EXECUTING_PRO("PRO ORCHESTRATION"),
-    SPEAKING("VOICE SYNTHESIS"),
-    WARNING("CONFIRMATION GATE")
+    IDLE("Ready"),
+    LISTENING("Go ahead, I'm listening..."),
+    THINKING("Thinking..."),
+    EXECUTING_FLASH("Running workflow..."),
+    EXECUTING_PRO("Executing..."),
+    SPEAKING("Speaking..."),
+    WARNING("Action confirmation")
 }
 
+/**
+ * Flowing Luminous Blue Silk-Ribbon Sphere inspired by the reference minimalist voice/AI orb.
+ */
 @Composable
 fun OrionEnergyOrb(
     state: OrionOrbState,
     modifier: Modifier = Modifier,
-    size: Dp = 156.dp,
+    size: Dp = 188.dp,
     onClick: (() -> Unit)? = null
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "orion_orb_transition")
+    val infiniteTransition = rememberInfiniteTransition(label = "orion_flowing_orb")
 
     val speedMultiplier = when (state) {
         OrionOrbState.IDLE -> 1.0f
         OrionOrbState.LISTENING -> 2.1f
-        OrionOrbState.THINKING -> 2.6f
-        OrionOrbState.EXECUTING_FLASH -> 3.0f
+        OrionOrbState.THINKING -> 2.5f
+        OrionOrbState.EXECUTING_FLASH -> 2.8f
         OrionOrbState.EXECUTING_PRO -> 2.2f
         OrionOrbState.SPEAKING -> 1.9f
-        OrionOrbState.WARNING -> 1.5f
+        OrionOrbState.WARNING -> 1.4f
     }
 
-    val breathePhase by infiniteTransition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.07f,
+    val breathe by infiniteTransition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.04f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = (2400 / speedMultiplier).toInt().coerceAtLeast(500),
+                durationMillis = (2600 / speedMultiplier).toInt().coerceAtLeast(600),
                 easing = FastOutSlowInEasing
             ),
             repeatMode = RepeatMode.Reverse
@@ -104,64 +102,60 @@ fun OrionEnergyOrb(
         label = "orb_breathe"
     )
 
-    val orbitalAngle by infiniteTransition.animateFloat(
+    val phaseA by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = (9000 / speedMultiplier).toInt().coerceAtLeast(1800),
+                durationMillis = (11000 / speedMultiplier).toInt().coerceAtLeast(2200),
                 easing = LinearEasing
             ),
             repeatMode = RepeatMode.Restart
         ),
-        label = "orb_orbit_angle"
+        label = "phase_a"
     )
 
-    val secondaryAngle by infiniteTransition.animateFloat(
+    val phaseB by infiniteTransition.animateFloat(
         initialValue = 360f,
         targetValue = 0f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = (12000 / speedMultiplier).toInt().coerceAtLeast(2200),
+                durationMillis = (15000 / speedMultiplier).toInt().coerceAtLeast(2600),
                 easing = LinearEasing
             ),
             repeatMode = RepeatMode.Restart
         ),
-        label = "orb_secondary_angle"
+        label = "phase_b"
     )
 
-    val coreColor by animateColorAsState(
+    val primaryGlow by animateColorAsState(
         targetValue = when (state) {
-            OrionOrbState.IDLE -> OrionPrimaryCyan
-            OrionOrbState.LISTENING -> OrionStatusVerified
+            OrionOrbState.IDLE -> OrionElectricBlue
+            OrionOrbState.LISTENING -> Color(0xFF4CA8FF)
             OrionOrbState.THINKING -> OrionSecondaryViolet
             OrionOrbState.EXECUTING_FLASH -> OrionPrimaryCyan
-            OrionOrbState.EXECUTING_PRO -> OrionSecondaryViolet
-            OrionOrbState.SPEAKING -> OrionElectricBlue
+            OrionOrbState.EXECUTING_PRO -> OrionElectricBlue
+            OrionOrbState.SPEAKING -> Color(0xFF56B8FF)
             OrionOrbState.WARNING -> OrionStatusWarning
         },
         animationSpec = tween(450),
-        label = "orb_core_color"
+        label = "orb_primary_glow"
     )
 
-    val secondaryColor by animateColorAsState(
+    val ribbonHighlight by animateColorAsState(
         targetValue = when (state) {
-            OrionOrbState.IDLE -> OrionSecondaryViolet
-            OrionOrbState.LISTENING -> OrionPrimaryCyan
-            OrionOrbState.THINKING -> OrionPrimaryCyan
-            OrionOrbState.EXECUTING_FLASH -> OrionElectricBlue
-            OrionOrbState.EXECUTING_PRO -> OrionStatusVerified
-            OrionOrbState.SPEAKING -> OrionPrimaryCyan
             OrionOrbState.WARNING -> OrionStatusError
+            OrionOrbState.LISTENING -> Color(0xFFB5E6FF)
+            else -> Color(0xFF9ED0FF)
         },
         animationSpec = tween(450),
-        label = "orb_secondary_color"
+        label = "orb_ribbon_highlight"
     )
 
     Box(
         modifier = modifier
             .size(size)
-            .semantics { contentDescription = "Orion Energy Orb: ${state.label}" }
+            .semantics { contentDescription = "Orion Orb: ${state.label}" }
             .then(
                 if (onClick != null) {
                     Modifier
@@ -173,149 +167,87 @@ fun OrionEnergyOrb(
     ) {
         Canvas(modifier = Modifier.size(size)) {
             val center = Offset(this.size.width / 2f, this.size.height / 2f)
-            val maxRadius = (this.size.minDimension / 2f)
-            val coreRadius = maxRadius * 0.48f * breathePhase
+            val maxR = this.size.minDimension / 2f
+            val sphereR = maxR * 0.68f * breathe
 
-            // 1. Ambient outer aura
+            // 1. Soft wide ambient cobalt aura
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        coreColor.copy(alpha = 0.28f),
-                        secondaryColor.copy(alpha = 0.12f),
+                        primaryGlow.copy(alpha = 0.34f),
+                        OrionAmbientGlowBlue.copy(alpha = 0.16f),
                         Color.Transparent
                     ),
                     center = center,
-                    radius = maxRadius * 0.98f
+                    radius = maxR
                 ),
-                radius = maxRadius * 0.98f,
+                radius = maxR,
                 center = center
             )
 
-            // 2. Tilted 3D Orbital Ring A
-            withTransform({
-                rotate(degrees = 28f + orbitalAngle * 0.25f, pivot = center)
-                scale(scaleX = 1.0f, scaleY = 0.42f, pivot = center)
-            }) {
-                drawCircle(
-                    brush = Brush.sweepGradient(
-                        colors = listOf(
-                            coreColor.copy(alpha = 0.85f),
-                            secondaryColor.copy(alpha = 0.15f),
-                            coreColor.copy(alpha = 0.65f),
-                            Color.Transparent,
-                            coreColor.copy(alpha = 0.85f)
-                        ),
-                        center = center
-                    ),
-                    radius = maxRadius * 0.84f,
-                    center = center,
-                    style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-
-            // 3. Tilted 3D Orbital Ring B (Counter-rotating)
-            withTransform({
-                rotate(degrees = -34f + secondaryAngle * 0.3f, pivot = center)
-                scale(scaleX = 1.0f, scaleY = 0.45f, pivot = center)
-            }) {
-                drawCircle(
-                    brush = Brush.sweepGradient(
-                        colors = listOf(
-                            secondaryColor.copy(alpha = 0.80f),
-                            Color.Transparent,
-                            coreColor.copy(alpha = 0.70f),
-                            secondaryColor.copy(alpha = 0.20f),
-                            secondaryColor.copy(alpha = 0.80f)
-                        ),
-                        center = center
-                    ),
-                    radius = maxRadius * 0.78f,
-                    center = center,
-                    style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-
-            // 4. Equatorial precision telemetry ring
-            withTransform({
-                rotate(degrees = orbitalAngle, pivot = center)
-            }) {
-                drawCircle(
-                    color = coreColor.copy(alpha = 0.26f),
-                    radius = maxRadius * 0.66f,
-                    center = center,
-                    style = Stroke(
-                        width = 1.2.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 14f), 0f)
-                    )
-                )
-            }
-
-            // 5. Inner 3D Refractive Sphere Body
-            val lightOffset = Offset(
-                x = center.x - coreRadius * 0.28f + cos(Math.toRadians(orbitalAngle.toDouble())).toFloat() * coreRadius * 0.08f,
-                y = center.y - coreRadius * 0.30f + sin(Math.toRadians(orbitalAngle.toDouble())).toFloat() * coreRadius * 0.08f
-            )
+            // 2. Dark translucent inner sphere cavity
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.92f),
-                        coreColor.copy(alpha = 0.90f),
-                        secondaryColor.copy(alpha = 0.78f),
-                        Color(0xFF060C18).copy(alpha = 0.95f)
+                        Color(0xFF0A142C).copy(alpha = 0.92f),
+                        Color(0xFF060B18).copy(alpha = 0.96f),
+                        primaryGlow.copy(alpha = 0.32f)
                     ),
-                    center = lightOffset,
-                    radius = coreRadius * 1.35f
+                    center = center,
+                    radius = sphereR
                 ),
-                radius = coreRadius,
+                radius = sphereR,
                 center = center
             )
 
-            // 6. Subsurface Caustic Refraction Arc
-            drawArc(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.55f),
-                        coreColor.copy(alpha = 0.25f),
-                        Color.Transparent
-                    )
-                ),
-                startAngle = 200f + sin(Math.toRadians(orbitalAngle.toDouble())).toFloat() * 15f,
-                sweepAngle = 120f,
-                useCenter = false,
-                topLeft = Offset(center.x - coreRadius * 0.82f, center.y - coreRadius * 0.82f),
-                size = Size(coreRadius * 1.64f, coreRadius * 1.64f),
-                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+            // 3. Layered flowing translucent blue silk ribbons inside the sphere
+            val ribbonAngles = listOf(
+                Triple(phaseA, 0.56f, 4.5.dp.toPx()),
+                Triple(phaseB + 48f, 0.48f, 3.6.dp.toPx()),
+                Triple(phaseA * 0.7f + 115f, 0.62f, 2.8.dp.toPx()),
+                Triple(phaseB * 0.8f - 32f, 0.40f, 2.2.dp.toPx()),
+                Triple(phaseA * 1.15f + 210f, 0.70f, 1.8.dp.toPx())
             )
 
-            // 7. Outer Sphere Rim Specular Glow
-            drawCircle(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        coreColor.copy(alpha = 0.75f),
-                        secondaryColor.copy(alpha = 0.35f),
-                        coreColor.copy(alpha = 0.65f)
+            ribbonAngles.forEachIndexed { idx, (angle, yScale, strokePx) ->
+                withTransform({
+                    rotate(degrees = angle, pivot = center)
+                    scale(scaleX = 1.0f, scaleY = yScale, pivot = center)
+                }) {
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                primaryGlow.copy(alpha = 0.45f),
+                                ribbonHighlight.copy(alpha = if (idx < 2) 0.92f else 0.68f),
+                                Color.White.copy(alpha = if (idx == 0) 0.85f else 0.45f),
+                                primaryGlow.copy(alpha = 0.55f),
+                                Color.Transparent
+                            ),
+                            center = center
+                        ),
+                        radius = sphereR * (0.94f - idx * 0.04f),
+                        center = center,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
                     )
+                }
+            }
+
+            // 4. Crisp glowing outer glass rim
+            drawCircle(
+                brush = Brush.sweepGradient(
+                    colors = listOf(
+                        ribbonHighlight.copy(alpha = 0.85f),
+                        primaryGlow.copy(alpha = 0.35f),
+                        Color.White.copy(alpha = 0.75f),
+                        primaryGlow.copy(alpha = 0.25f),
+                        ribbonHighlight.copy(alpha = 0.85f)
+                    ),
+                    center = center
                 ),
-                radius = coreRadius,
+                radius = sphereR,
                 center = center,
-                style = Stroke(width = 1.5.dp.toPx())
-            )
-
-            // 8. Orbiting satellite nodes
-            val satRad = Math.toRadians(orbitalAngle.toDouble())
-            val satPos = Offset(
-                x = center.x + cos(satRad).toFloat() * maxRadius * 0.72f,
-                y = center.y + sin(satRad).toFloat() * maxRadius * 0.32f
-            )
-            drawCircle(
-                color = Color.White,
-                radius = 3.2.dp.toPx(),
-                center = satPos
-            )
-            drawCircle(
-                color = coreColor.copy(alpha = 0.45f),
-                radius = 7.dp.toPx(),
-                center = satPos
+                style = Stroke(width = 1.8.dp.toPx())
             )
         }
     }
@@ -325,7 +257,7 @@ fun OrionEnergyOrb(
 fun OrionGlassPanel(
     modifier: Modifier = Modifier,
     isHighlighted: Boolean = false,
-    cornerRadius: Dp = 16.dp,
+    cornerRadius: Dp = 18.dp,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -334,30 +266,23 @@ fun OrionGlassPanel(
     val borderBrush = if (isHighlighted) {
         Brush.linearGradient(
             colors = listOf(
-                OrionPrimaryCyan.copy(alpha = 0.55f),
-                OrionSecondaryViolet.copy(alpha = 0.45f)
+                OrionElectricBlue.copy(alpha = 0.85f),
+                OrionPrimaryCyan.copy(alpha = 0.45f)
             )
         )
     } else {
         Brush.linearGradient(
             colors = listOf(
                 OrionGlassBorder,
-                OrionGlassBorder.copy(alpha = 0.07f)
+                OrionGlassBorder.copy(alpha = 0.06f)
             )
         )
     }
 
-    val backgroundBrush = Brush.verticalGradient(
-        colors = listOf(
-            OrionSecondaryBackground.copy(alpha = 0.86f),
-            OrionElevatedSurface.copy(alpha = 0.64f)
-        )
-    )
-
     Column(
         modifier = modifier
             .clip(shape)
-            .background(backgroundBrush)
+            .background(OrionSecondaryBackground.copy(alpha = 0.94f))
             .background(if (isHighlighted) OrionGlassHighlight else OrionGlassSurface)
             .border(width = 1.dp, brush = borderBrush, shape = shape)
             .then(
@@ -379,8 +304,8 @@ fun OrionStatusBadge(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(50),
-        color = color.copy(alpha = 0.13f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.38f))
+        color = color.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.32f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -415,7 +340,7 @@ fun OrionCapabilityChip(
         color = if (enabled) accentColor.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.03f),
         border = BorderStroke(
             width = 1.dp,
-            color = if (enabled) accentColor.copy(alpha = 0.30f) else OrionGlassBorder
+            color = if (enabled) accentColor.copy(alpha = 0.28f) else OrionGlassBorder
         )
     ) {
         Text(
