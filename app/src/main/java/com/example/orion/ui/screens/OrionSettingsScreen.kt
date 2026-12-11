@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +70,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.orion.accessibility.OrionAccessibilityStateBus
+import com.example.orion.bridge.ConversationOwnershipMode
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.overlay.OrionOverlayService
 import com.example.ui.components.OrionGlassPanel
@@ -86,7 +88,8 @@ import com.example.ui.theme.OrionTextPrimary
 import com.example.ui.theme.OrionTextSecondary
 
 /**
- * Tab 5 — Settings (Permissions Manager, Configurable AI Providers + Encrypted Vault, SPIKE Config)
+ * Tab 5 — Settings (AI Providers with OpenAI Primary, Conversation Ownership Mode,
+ * Encrypted Credential Vault, Official Android Permission Manager & Session Termination).
  */
 @Composable
 fun OrionSettingsScreen(
@@ -98,6 +101,7 @@ fun OrionSettingsScreen(
     val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
     val accSnap by viewModel.accessibilitySnapshot.collectAsStateWithLifecycle()
     val overlayState by viewModel.overlayState.collectAsStateWithLifecycle()
+    val visionState by viewModel.visionState.collectAsStateWithLifecycle()
     val configuredProviders by viewModel.configuredProviders.collectAsStateWithLifecycle()
 
     var settingsAccEnabled by remember {
@@ -120,7 +124,7 @@ fun OrionSettingsScreen(
                 canDrawOverlay = OrionOverlayService.canDrawOverlays(context)
                 hasNotificationPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-                viewModel.refreshScreenObservation()
+                viewModel.refreshScreenObservation(requestVisualFrame = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -135,15 +139,16 @@ fun OrionSettingsScreen(
         hasNotificationPerm = granted
     }
 
-    var selectedProviderId by remember(prefs.reasoningProviderId) {
-        mutableStateOf(prefs.reasoningProviderId)
+    var selectedProviderId by remember(prefs.reasoningProviderId) { mutableStateOf(prefs.reasoningProviderId) }
+    var modelIdInput by remember(prefs.reasoningModelId) { mutableStateOf(prefs.reasoningModelId) }
+    var endpointUrlInput by remember(prefs.reasoningEndpointUrl) { mutableStateOf(prefs.reasoningEndpointUrl) }
+    var ownershipMode by remember(prefs.conversationOwnershipMode) {
+        mutableStateOf(
+            runCatching { ConversationOwnershipMode.valueOf(prefs.conversationOwnershipMode) }
+                .getOrDefault(ConversationOwnershipMode.PROVIDER_API_MANAGED)
+        )
     }
-    var modelIdInput by remember(prefs.reasoningModelId) {
-        mutableStateOf(prefs.reasoningModelId)
-    }
-    var endpointUrlInput by remember(prefs.reasoningEndpointUrl) {
-        mutableStateOf(prefs.reasoningEndpointUrl)
-    }
+    var enableStreaming by remember(prefs.enableStreamingResponses) { mutableStateOf(prefs.enableStreamingResponses) }
     var apiKeyInput by remember(selectedProviderId) { mutableStateOf("") }
 
     var colabUrlInput by remember(prefs.colabNotebookUrl) { mutableStateOf(prefs.colabNotebookUrl) }
@@ -169,95 +174,19 @@ fun OrionSettingsScreen(
                     .widthIn(max = 840.dp)
             ) {
                 Text(
-                    text = "Settings & Permissions",
+                    text = "Provider, Permissions & Security",
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = OrionTextPrimary
                 )
                 Text(
-                    text = "Official Android permission dialogs, hardware-encrypted AI credentials, and SPIKE safety guardrails.",
+                    text = "ChatGPT/OpenAI primary adapter, official Android permission controls, and zero-plaintext Keystore security.",
                     style = MaterialTheme.typography.bodySmall,
                     color = OrionTextSecondary
                 )
             }
         }
 
-        // 1. ANDROID PERMISSION MANAGER
-        item {
-            OrionGlassPanel(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 840.dp),
-                cornerRadius = 20.dp
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Security, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Android Permission Manager", style = MaterialTheme.typography.titleMedium, color = OrionTextPrimary)
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-
-                PermissionRowItem(
-                    icon = Icons.Default.AccessibilityNew,
-                    title = "Accessibility Automation Service",
-                    subtitle = "Inspect UI nodes and execute verified taps, scrolling, and text input.",
-                    granted = isAccessibilityEnabled,
-                    actionLabel = if (isAccessibilityEnabled) "Manage" else "Enable",
-                    onAction = {
-                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        runCatching { context.startActivity(intent) }
-                    },
-                    testTag = "perm_accessibility_button"
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                PermissionRowItem(
-                    icon = Icons.Default.BubbleChart,
-                    title = "Floating Overlay Control & Emergency Stop",
-                    subtitle = if (overlayState.isRunning) "Floating orb active over other apps." else "Allows quick Pause / Emergency Stop while Colab is open.",
-                    granted = canDrawOverlay,
-                    actionLabel = when {
-                        !canDrawOverlay -> "Grant"
-                        overlayState.isRunning -> "Stop Orb"
-                        else -> "Launch Orb"
-                    },
-                    onAction = {
-                        if (!canDrawOverlay) {
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:${context.packageName}")
-                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                            runCatching { context.startActivity(intent) }
-                        } else if (overlayState.isRunning) {
-                            OrionOverlayService.stopOverlay(context)
-                        } else {
-                            OrionOverlayService.startOverlay(context)
-                        }
-                    },
-                    testTag = "perm_overlay_button"
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                PermissionRowItem(
-                    icon = Icons.Default.Notifications,
-                    title = "Foreground Task & Capture Notifications",
-                    subtitle = "Displays active mission progress and instant Emergency Stop button in notification shade.",
-                    granted = hasNotificationPerm,
-                    actionLabel = if (hasNotificationPerm) "Granted" else "Allow",
-                    onAction = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPerm) {
-                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    },
-                    testTag = "perm_notifications_button"
-                )
-            }
-        }
-
-        // 2. CONFIGURABLE AI MODEL PROVIDERS & ENCRYPTED CREDENTIAL VAULT
+        // 1. AI PROVIDER ADAPTER & CONVERSATION OWNERSHIP (Sections 2, 3, 4)
         item {
             OrionGlassPanel(
                 modifier = Modifier
@@ -283,7 +212,7 @@ fun OrionSettingsScreen(
 
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Keys are encrypted via AndroidKeyStore AES-256-GCM and never transmitted to unrelated models or logged.",
+                    text = "ORION never silently switches providers and encrypts API keys with AndroidKeyStore AES-256-GCM.",
                     style = MaterialTheme.typography.bodySmall,
                     color = OrionTextSecondary
                 )
@@ -296,27 +225,57 @@ fun OrionSettingsScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    viewModel.providerPresets.forEach { preset ->
+                    viewModel.providerTypes.forEach { preset ->
                         FilterChip(
-                            selected = selectedProviderId == preset.providerId,
+                            selected = selectedProviderId == preset.id,
                             onClick = {
-                                selectedProviderId = preset.providerId
+                                selectedProviderId = preset.id
                                 modelIdInput = preset.defaultModel
                                 endpointUrlInput = preset.defaultEndpoint
                                 apiKeyInput = ""
                             },
                             label = { Text(preset.displayName) },
-                            modifier = Modifier.testTag("provider_chip_${preset.providerId}")
+                            modifier = Modifier.testTag("provider_chip_${preset.id}")
                         )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
+                Text(
+                    text = "Conversation History Ownership Mode",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = OrionTextSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ConversationOwnershipMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = ownershipMode == mode,
+                            onClick = { ownershipMode = mode },
+                            label = { Text(mode.label) },
+                            modifier = Modifier.testTag("ownership_mode_${mode.name}")
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = ownershipMode.transparencyNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OrionTextSecondary
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
                 OutlinedTextField(
                     value = modelIdInput,
                     onValueChange = { modelIdInput = it },
-                    label = { Text("Model ID") },
+                    label = { Text("Model ID (e.g. gpt-4o, gemini-2.5-flash)") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -333,7 +292,7 @@ fun OrionSettingsScreen(
                 OutlinedTextField(
                     value = endpointUrlInput,
                     onValueChange = { endpointUrlInput = it },
-                    label = { Text("Provider Endpoint URL (Remote or Local Ollama/vLLM)") },
+                    label = { Text("Provider Endpoint URL (OpenAI Responses API / Gemini / Local)") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -351,9 +310,9 @@ fun OrionSettingsScreen(
                     value = apiKeyInput,
                     onValueChange = { apiKeyInput = it },
                     label = {
-                        Text("API Key (Current: ${viewModel.credentialVault.getMaskedApiKey(selectedProviderId)})")
+                        Text("API Key (Stored: ${viewModel.credentialVault.getMaskedApiKey(selectedProviderId)})")
                     },
-                    placeholder = { Text("Enter new API key (leave blank to keep existing)") },
+                    placeholder = { Text("Enter API key (leave blank to keep existing)") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     shape = RoundedCornerShape(12.dp),
@@ -366,7 +325,21 @@ fun OrionSettingsScreen(
                         .testTag("provider_api_key_input")
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Enable Streaming Responses", style = MaterialTheme.typography.bodyMedium, color = OrionTextPrimary)
+                        Text("Streams OpenAI Responses SSE deltas live on the Bridge screen.", style = MaterialTheme.typography.bodySmall, color = OrionTextSecondary)
+                    }
+                    Switch(checked = enableStreaming, onCheckedChange = { enableStreaming = it })
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
@@ -375,7 +348,9 @@ fun OrionSettingsScreen(
                                 providerId = selectedProviderId,
                                 modelId = modelIdInput,
                                 endpointUrl = endpointUrlInput,
-                                apiKeyInput = apiKeyInput
+                                apiKeyInput = apiKeyInput,
+                                ownershipMode = ownershipMode,
+                                enableStreaming = enableStreaming
                             )
                             apiKeyInput = ""
                         },
@@ -404,7 +379,111 @@ fun OrionSettingsScreen(
             }
         }
 
-        // 3. SPIKE WORKSPACE & EXECUTION SAFETY CONFIGURATION
+        // 2. ANDROID PERMISSION MANAGER & SESSION TERMINATION (Section 13)
+        item {
+            OrionGlassPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp),
+                cornerRadius = 20.dp
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Security, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Permissions & Session Controls", style = MaterialTheme.typography.titleMedium, color = OrionTextPrimary)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+
+                PermissionRowItem(
+                    icon = Icons.Default.AccessibilityNew,
+                    title = "Accessibility Automation Service",
+                    subtitle = "Inspect UI nodes and execute verified taps, long-press, scroll, and paste actions.",
+                    granted = isAccessibilityEnabled,
+                    actionLabel = if (isAccessibilityEnabled) "Revoke / Manage" else "Enable",
+                    onAction = {
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { context.startActivity(intent) }
+                    },
+                    testTag = "perm_accessibility_button"
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                PermissionRowItem(
+                    icon = Icons.Default.BubbleChart,
+                    title = "Floating Overlay Emergency Stop",
+                    subtitle = if (overlayState.isRunning) "Floating orb active over Colab." else "Quick Pause & Emergency Stop over other apps.",
+                    granted = canDrawOverlay,
+                    actionLabel = when {
+                        !canDrawOverlay -> "Grant"
+                        overlayState.isRunning -> "Stop Orb"
+                        else -> "Launch Orb"
+                    },
+                    onAction = {
+                        if (!canDrawOverlay) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                            runCatching { context.startActivity(intent) }
+                        } else if (overlayState.isRunning) {
+                            OrionOverlayService.stopOverlay(context)
+                        } else {
+                            OrionOverlayService.startOverlay(context)
+                        }
+                    },
+                    testTag = "perm_overlay_button"
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                PermissionRowItem(
+                    icon = Icons.Default.Notifications,
+                    title = "Foreground Capture & Task Notifications",
+                    subtitle = "Shows persistent indicator whenever screen capture or automation is active.",
+                    granted = hasNotificationPerm,
+                    actionLabel = if (hasNotificationPerm) "Granted" else "Allow",
+                    onAction = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPerm) {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    testTag = "perm_notifications_button"
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.terminateActiveSession() },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, OrionStatusError),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("terminate_session_button")
+                    ) {
+                        Icon(Icons.Default.PowerSettingsNew, contentDescription = null, tint = OrionStatusError, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Terminate Session", color = OrionStatusError, maxLines = 1)
+                    }
+
+                    if (visionState.isLiveMediaProjectionActive) {
+                        OutlinedButton(
+                            onClick = { viewModel.stopLiveMediaProjection() },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, OrionStatusWarning),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Stop Screen Share", color = OrionStatusWarning, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. GOOGLE COLAB & SPIKE SAFETY CONFIGURATION
         item {
             OrionGlassPanel(
                 modifier = Modifier
@@ -415,7 +494,7 @@ fun OrionSettingsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Memory, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("SPIKE Mission & Safety Config", style = MaterialTheme.typography.titleMedium, color = OrionTextPrimary)
+                    Text("Google Colab & SPIKE Safety", style = MaterialTheme.typography.titleMedium, color = OrionTextPrimary)
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -482,14 +561,11 @@ fun OrionSettingsScreen(
                         Icon(Icons.Default.Lock, contentDescription = null, tint = OrionStatusVerified, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
-                            Text("Protect Original Weights & Checkpoints", style = MaterialTheme.typography.bodyMedium, color = OrionTextPrimary)
-                            Text("Always create versioned checkpoint folders; never overwrite.", style = MaterialTheme.typography.bodySmall, color = OrionTextSecondary)
+                            Text("Protect Original SPIKE Weights", style = MaterialTheme.typography.bodyMedium, color = OrionTextPrimary)
+                            Text("Refuse overwriting original teacher weights or existing checkpoints.", style = MaterialTheme.typography.bodySmall, color = OrionTextSecondary)
                         }
                     }
-                    Switch(
-                        checked = preserveWeightsLock,
-                        onCheckedChange = { preserveWeightsLock = it }
-                    )
+                    Switch(checked = preserveWeightsLock, onCheckedChange = { preserveWeightsLock = it })
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -512,7 +588,7 @@ fun OrionSettingsScreen(
                         .fillMaxWidth()
                         .testTag("save_spike_config_button")
                 ) {
-                    Text("Save SPIKE & Safety Settings")
+                    Text("Save Colab & Safety Settings")
                 }
             }
         }

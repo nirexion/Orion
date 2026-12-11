@@ -162,6 +162,54 @@ object SpikeAutonomousWorkflow {
         )
     }
 
+    /**
+     * Harmless Google Colab End-to-End Verification Mission (Acceptance Tests D, E, F):
+     * Opens Colab, inspects notebook state, stages a harmless Python test cell,
+     * and verifies output or reports any Python traceback back to the active AI conversation.
+     */
+    fun buildColabVerificationTestPlan(colabNotebookUrl: String): List<PlannedMissionStep> {
+        val notebookUrl = colabNotebookUrl.trim().ifBlank { "https://colab.research.google.com/" }
+        return listOf(
+            PlannedMissionStep(
+                stepOrder = 1,
+                title = "Open Google Colab & Observe Notebook State",
+                rationale = "Launch visible Google Colab interface and inspect active runtime & controls.",
+                actionType = ComputerUseActionType.LAUNCH_URL,
+                urlOrPackage = notebookUrl,
+                expectedPostCondition = "Colab",
+                riskLevel = ActionRiskLevel.SAFE_AUTO
+            ),
+            PlannedMissionStep(
+                stepOrder = 2,
+                title = "Connect Colab Runtime (Visible UI)",
+                rationale = "Tap Connect button via Android AccessibilityService if runtime is not attached.",
+                actionType = ComputerUseActionType.CLICK_NODE,
+                targetLabel = "Connect",
+                expectedPostCondition = "RAM",
+                riskLevel = ActionRiskLevel.SAFE_AUTO
+            ),
+            PlannedMissionStep(
+                stepOrder = 3,
+                title = "Stage & Paste Harmless Python Test Cell",
+                rationale = "Insert a harmless Python print cell to verify code execution and output reading.",
+                actionType = ComputerUseActionType.COPY_AND_PROMPT_PASTE,
+                targetLabel = "Code",
+                textPayload = "import platform, datetime\nprint('ORION_COLAB_VERIFY_OK', platform.python_version(), datetime.datetime.utcnow().isoformat())",
+                expectedPostCondition = "ORION_COLAB_VERIFY_OK",
+                riskLevel = ActionRiskLevel.SAFE_AUTO
+            ),
+            PlannedMissionStep(
+                stepOrder = 4,
+                title = "Execute Cell & Verify Output / Traceback",
+                rationale = "Tap Run cell control, observe post-execution screen, and report output or Python traceback to the same AI conversation.",
+                actionType = ComputerUseActionType.CLICK_NODE,
+                targetLabel = "Run cell",
+                expectedPostCondition = "ORION_COLAB_VERIFY_OK",
+                riskLevel = ActionRiskLevel.SAFE_AUTO
+            )
+        )
+    }
+
     fun diagnoseObservedErrors(
         understanding: UiUnderstandingResult,
         driveRootPath: String

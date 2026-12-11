@@ -3,12 +3,14 @@ package com.example.orion.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -29,12 +31,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.StopScreenShare
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,7 +60,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -66,6 +74,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.orion.accessibility.OrionAccessibilityStateBus
+import com.example.orion.bridge.ObservationCaptureMode
+import com.example.orion.bridge.ScreenshotRetentionPolicy
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.ui.components.OrionGlassPanel
 import com.example.ui.components.OrionStatusBadge
@@ -87,7 +97,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Tab 3 — Vision (Screen Observation: Accessibility UI Tree + MediaProjection + ML Kit OCR)
+ * Tab 2 — Vision (Live Authorized Screen Observation, Capture Modes, Retention Policies & UI Node Tree)
  */
 @Composable
 fun OrionVisionScreen(
@@ -106,7 +116,7 @@ fun OrionVisionScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 settingsAccEnabled = OrionAccessibilityStateBus.isServiceEnabledInSystemSettings(context)
-                viewModel.refreshScreenObservation()
+                viewModel.refreshScreenObservation(requestVisualFrame = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -114,6 +124,11 @@ fun OrionVisionScreen(
     }
 
     val isAccessibilityEnabled = accSnap.isConnected || settingsAccEnabled
+    val previewBitmap = remember(visionState.latestPreviewJpegBytes) {
+        visionState.latestPreviewJpegBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
 
     val projectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -151,30 +166,26 @@ fun OrionVisionScreen(
             ) {
                 Column {
                     Text(
-                        text = "Screen Observation",
+                        text = "Live Screen Vision",
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = OrionTextPrimary
                     )
                     Text(
-                        text = "Accessibility UI Hierarchy + Explicit MediaProjection + ML Kit OCR",
+                        text = "Explicit MediaProjection + Accessibility UI Tree + ML Kit OCR",
                         style = MaterialTheme.typography.bodySmall,
                         color = OrionTextSecondary
                     )
                 }
                 IconButton(
-                    onClick = { viewModel.refreshScreenObservation() },
+                    onClick = { viewModel.refreshScreenObservation(requestVisualFrame = true) },
                     modifier = Modifier.testTag("vision_refresh_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Refresh screen snapshot",
-                        tint = OrionPrimaryCyan
-                    )
+                    Icon(Icons.Default.Refresh, contentDescription = "Capture screen frame", tint = OrionPrimaryCyan)
                 }
             }
         }
 
-        // 1. LIVE MEDIA PROJECTION & PHOTO PICKER OCR CARD
+        // 1. LIVE AUTHORIZED SCREEN CAPTURE & PREVIEW
         item {
             OrionGlassPanel(
                 modifier = Modifier
@@ -189,12 +200,12 @@ fun OrionVisionScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Visual Capture & OCR Engine",
+                        text = "MediaProjection Screen Observer",
                         style = MaterialTheme.typography.titleMedium,
                         color = OrionTextPrimary
                     )
                     OrionStatusBadge(
-                        text = if (visionState.isLiveMediaProjectionActive) "LIVE CAPTURE" else "STANDBY",
+                        text = if (visionState.isLiveMediaProjectionActive) "AUTHORIZED" else "STANDBY",
                         color = if (visionState.isLiveMediaProjectionActive) OrionStatusVerified else OrionPrimaryCyan
                     )
                 }
@@ -204,6 +215,21 @@ fun OrionVisionScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = OrionTextSecondary
                 )
+
+                if (previewBitmap != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Image(
+                        bitmap = previewBitmap,
+                        contentDescription = "Authorized live screen preview",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(210.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(OrionBackground)
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Row(
@@ -227,7 +253,7 @@ fun OrionVisionScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.ScreenShare, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Start Capture", maxLines = 1)
+                            Text("Authorize Capture", maxLines = 1)
                         }
                     } else {
                         Button(
@@ -261,7 +287,43 @@ fun OrionVisionScreen(
                     ) {
                         Icon(Icons.Default.ImageSearch, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Import Image", color = OrionTextPrimary, maxLines = 1)
+                        Text("Import Frame", color = OrionTextPrimary, maxLines = 1)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = { viewModel.observeAndSendToSelectedAi() },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OrionSecondaryViolet,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vision_send_to_ai_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Send Frame to AI", maxLines = 1)
+                    }
+
+                    OutlinedButton(
+                        onClick = { viewModel.purgeTemporaryScreenshots() },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, OrionGlassBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vision_purge_temp_button")
+                    ) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = OrionStatusWarning, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Purge Temp", color = OrionTextPrimary, maxLines = 1)
                     }
                 }
 
@@ -275,13 +337,13 @@ fun OrionVisionScreen(
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text(
-                                text = "ML Kit OCR Output • Hash ${visionState.screenStateSignature}",
+                                text = "OCR Excerpt • Hash ${visionState.screenStateSignature}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = OrionPrimaryCyan
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = visionState.latestOcrText.take(800),
+                                text = visionState.latestOcrText.take(650),
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = OrionTextPrimary
                             )
@@ -291,7 +353,68 @@ fun OrionVisionScreen(
             }
         }
 
-        // 2. ACCESSIBILITY UI HIERARCHY INSPECTOR
+        // 2. OBSERVATION MODE & TEMPORARY RETENTION CONTROLS (Section 5)
+        item {
+            OrionGlassPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp),
+                cornerRadius = 20.dp
+            ) {
+                Text(
+                    text = "Observation Mode & Privacy Retention",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = OrionTextPrimary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = visionState.observationMode.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OrionTextSecondary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ObservationCaptureMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = visionState.observationMode == mode,
+                            onClick = { viewModel.updateObservationPolicies(mode, visionState.retentionPolicy) },
+                            label = { Text(mode.label) },
+                            modifier = Modifier.testTag("obs_mode_${mode.code}")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Temporary Screenshot Retention Policy:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = OrionTextSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ScreenshotRetentionPolicy.entries.forEach { policy ->
+                        FilterChip(
+                            selected = visionState.retentionPolicy == policy,
+                            onClick = { viewModel.updateObservationPolicies(visionState.observationMode, policy) },
+                            label = { Text(policy.label) },
+                            modifier = Modifier.testTag("ret_policy_${policy.code}")
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. ACCESSIBILITY UI HIERARCHY INSPECTOR
         item {
             OrionGlassPanel(
                 modifier = Modifier
@@ -327,7 +450,7 @@ fun OrionVisionScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = if (accSnap.isConnected) {
-                        "Package: ${accSnap.activePackageName.ifBlank { "Idle" }} • ${accSnap.nodes.size} nodes (${accSnap.interactiveNodesCount} interactive) • Hash ${accSnap.hierarchyHash}"
+                        "Package: ${accSnap.activePackageName.ifBlank { "Idle" }} • ${accSnap.nodes.size} nodes (${accSnap.interactiveNodesCount} controls) • Hash ${accSnap.hierarchyHash}"
                     } else {
                         "Enable ORION Accessibility Service in Android Settings to inspect live UI hierarchies across Colab, Drive, and other apps."
                     },
@@ -357,7 +480,6 @@ fun OrionVisionScreen(
             }
         }
 
-        // 3. LIVE DETECTED UI NODES LIST
         if (accSnap.nodes.isNotEmpty()) {
             items(accSnap.nodes.take(30), key = { "${it.index}_${it.boundsLeft}_${it.boundsTop}" }) { node ->
                 Surface(
@@ -384,7 +506,7 @@ fun OrionVisionScreen(
                                 if (node.isClickable) add("CLICK")
                                 if (node.isEditable) add("EDIT")
                                 if (node.isScrollable) add("SCROLL")
-                                if (node.isPassword) add("MASKED")
+                                if (node.isPassword) add("REDACTED")
                             }.joinToString(" • ").ifBlank { "TEXT" }
                             Text(
                                 text = flags,
@@ -405,7 +527,7 @@ fun OrionVisionScreen(
 }
 
 /**
- * Tab 4 — Activity (Execution Logs, Action Audit History & Persistent Memory Vault)
+ * Tab 4 — Activity (Operational Logs, Recovery Checkpoints & Zero Local Chat History Policy)
  */
 @Composable
 fun OrionActivityScreen(
@@ -420,7 +542,7 @@ fun OrionActivityScreen(
     var memTitle by remember { mutableStateOf("") }
     var memContent by remember { mutableStateOf("") }
 
-    val filters = listOf("ALL", "OBSERVE", "ACT", "VERIFIED", "RECOVERY", "APPROVAL")
+    val filters = listOf("ALL", "AI", "OBSERVE", "ACT", "VERIFIED", "UNSUPPORTED", "RECOVERY")
     val filteredLogs = remember(logs, filter) {
         if (filter == "ALL") logs else logs.filter {
             it.eventType.contains(filter, ignoreCase = true) ||
@@ -444,19 +566,43 @@ fun OrionActivityScreen(
                     .widthIn(max = 840.dp)
             ) {
                 Text(
-                    text = "Activity & Audit History",
+                    text = "Operational Logs & Recovery",
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = OrionTextPrimary
                 )
                 Text(
-                    text = "Room-persisted execution logs, verification evidence, and agent memory checkpoints.",
+                    text = "Audit trail of screen observations, validated actions, verification diffs, and recovery checkpoints.",
                     style = MaterialTheme.typography.bodySmall,
                     color = OrionTextSecondary
                 )
             }
         }
 
-        // Filter Chips
+        // Zero Local Chat History Policy Badge (Section 2)
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = OrionElevatedSurface,
+                border = BorderStroke(1.dp, OrionStatusVerified.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.Shield, contentDescription = null, tint = OrionStatusVerified, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "Provider-Owned History Enforced: Room stores ONLY operational task checkpoints & audit logs — zero local chatbot transcripts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OrionTextSecondary
+                    )
+                }
+            }
+        }
+
         item {
             Row(
                 modifier = Modifier
@@ -476,7 +622,6 @@ fun OrionActivityScreen(
             }
         }
 
-        // Audit Log Cards
         if (filteredLogs.isEmpty()) {
             item {
                 OrionGlassPanel(
@@ -486,7 +631,7 @@ fun OrionActivityScreen(
                     cornerRadius = 18.dp
                 ) {
                     Text(
-                        text = "No audit logs match filter '$filter'. Execute a mission to record live verification events.",
+                        text = "No operational events match filter '$filter'.",
                         style = MaterialTheme.typography.bodySmall,
                         color = OrionTextSecondary
                     )
@@ -509,9 +654,13 @@ fun OrionActivityScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Step ${log.stepOrder} • ${log.componentName}",
+                                text = "Step ${log.stepOrder} • ${log.componentName} (${log.eventType})",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = OrionPrimaryCyan
+                                color = when {
+                                    log.eventType.contains("UNSUPPORTED") || log.eventType.contains("ERROR") -> OrionStatusError
+                                    log.eventType.contains("VERIFIED") -> OrionStatusVerified
+                                    else -> OrionPrimaryCyan
+                                }
                             )
                             Text(
                                 text = timeFmt,
@@ -538,7 +687,7 @@ fun OrionActivityScreen(
             }
         }
 
-        // Memory Engine Section
+        // Operational Guardrails & Recovery Rules
         item {
             Row(
                 modifier = Modifier
@@ -549,15 +698,10 @@ fun OrionActivityScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Storage,
-                        contentDescription = null,
-                        tint = OrionSecondaryViolet,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Icon(Icons.Default.Storage, contentDescription = null, tint = OrionSecondaryViolet, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "MEMORY ENGINE (${memories.size})",
+                        text = "OPERATIONAL GUARDRAILS (${memories.size})",
                         style = MaterialTheme.typography.labelLarge,
                         color = OrionTextSecondary
                     )
@@ -586,7 +730,7 @@ fun OrionActivityScreen(
                     OutlinedTextField(
                         value = memTitle,
                         onValueChange = { memTitle = it },
-                        label = { Text("Memory Title") },
+                        label = { Text("Rule Title") },
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = OrionPrimaryCyan,
@@ -598,7 +742,7 @@ fun OrionActivityScreen(
                     OutlinedTextField(
                         value = memContent,
                         onValueChange = { memContent = it },
-                        label = { Text("Persistent Instruction or Checkpoint Note") },
+                        label = { Text("Safety or Recovery Instruction") },
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = OrionPrimaryCyan,
@@ -621,7 +765,7 @@ fun OrionActivityScreen(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Save to Memory Vault")
+                        Text("Save Operational Rule")
                     }
                 }
             }
@@ -643,23 +787,11 @@ fun OrionActivityScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = fact.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = OrionTextPrimary
-                        )
-                        Text(
-                            text = fact.content,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = OrionTextSecondary
-                        )
+                        Text(text = fact.title, style = MaterialTheme.typography.labelLarge, color = OrionTextPrimary)
+                        Text(text = fact.content, style = MaterialTheme.typography.bodySmall, color = OrionTextSecondary)
                     }
                     IconButton(onClick = { viewModel.deleteMemoryFact(fact.id) }) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Delete memory",
-                            tint = OrionTextMuted
-                        )
+                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete rule", tint = OrionTextMuted)
                     }
                 }
             }

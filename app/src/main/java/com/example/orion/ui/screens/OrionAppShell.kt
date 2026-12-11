@@ -18,8 +18,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.PrecisionManufacturing
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.HorizontalDivider
@@ -61,8 +61,8 @@ fun OrionAgentAppRoot(
     val toastBanner by viewModel.toastBanner.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    BackHandler(enabled = currentTab != OrionTab.HOME) {
-        viewModel.selectTab(OrionTab.HOME)
+    BackHandler(enabled = currentTab != OrionTab.BRIDGE) {
+        viewModel.selectTab(OrionTab.BRIDGE)
     }
 
     LaunchedEffect(toastBanner) {
@@ -112,9 +112,9 @@ fun OrionAgentAppRoot(
                         .fillMaxHeight()
                 ) {
                     when (currentTab) {
-                        OrionTab.HOME -> OrionCommandCenterScreen(viewModel = viewModel)
-                        OrionTab.MISSIONS -> OrionMissionsScreen(viewModel = viewModel)
+                        OrionTab.BRIDGE -> OrionCommandCenterScreen(viewModel = viewModel)
                         OrionTab.VISION -> OrionVisionScreen(viewModel = viewModel)
+                        OrionTab.AUTOMATION -> OrionMissionsScreen(viewModel = viewModel)
                         OrionTab.ACTIVITY -> OrionActivityScreen(viewModel = viewModel)
                         OrionTab.SETTINGS -> OrionSettingsScreen(viewModel = viewModel)
                     }
@@ -125,9 +125,9 @@ fun OrionAgentAppRoot(
 }
 
 private fun tabIcon(tab: OrionTab): ImageVector = when (tab) {
-    OrionTab.HOME -> Icons.Default.Home
-    OrionTab.MISSIONS -> Icons.Default.RocketLaunch
+    OrionTab.BRIDGE -> Icons.Default.Hub
     OrionTab.VISION -> Icons.Default.Visibility
+    OrionTab.AUTOMATION -> Icons.Default.PrecisionManufacturing
     OrionTab.ACTIVITY -> Icons.Default.History
     OrionTab.SETTINGS -> Icons.Default.Settings
 }
@@ -193,7 +193,7 @@ private fun OrionFiveTabNavigationRail(
         header = {
             Icon(
                 imageVector = Icons.Default.AutoAwesome,
-                contentDescription = "ORION",
+                contentDescription = "ORION Bridge",
                 tint = OrionPrimaryCyan,
                 modifier = Modifier
                     .padding(vertical = 12.dp)

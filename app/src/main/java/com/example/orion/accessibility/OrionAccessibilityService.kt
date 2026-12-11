@@ -406,6 +406,131 @@ class OrionAccessibilityService : AccessibilityService() {
         )
     }
 
+    fun longPressNodeByTextOrId(
+        queryText: String,
+        resourceIdHint: String? = null
+    ): AccessibilityDispatchOutcome {
+        val root = rootInActiveWindow ?: return AccessibilityDispatchOutcome(
+            success = false,
+            methodUsed = "ACCESSIBILITY_LONG_CLICK",
+            summary = "No active window root available for long press."
+        )
+        val targetNode = findMatchingNode(root, queryText, resourceIdHint)
+        if (targetNode != null) {
+            var longClickable: AccessibilityNodeInfo? = targetNode
+            while (longClickable != null && !longClickable.isLongClickable) {
+                longClickable = longClickable.parent
+            }
+            if (longClickable != null && longClickable.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                return AccessibilityDispatchOutcome(
+                    success = true,
+                    methodUsed = "ACCESSIBILITY_LONG_CLICK",
+                    summary = "Long-pressed accessibility node matching '$queryText'."
+                )
+            }
+            val bounds = Rect()
+            targetNode.getBoundsInScreen(bounds)
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                val path = Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
+                val gesture = GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(path, 0L, 620L))
+                    .build()
+                val ok = dispatchGesture(gesture, null, null)
+                return AccessibilityDispatchOutcome(
+                    success = ok,
+                    methodUsed = "GESTURE_LONG_PRESS_FALLBACK",
+                    summary = if (ok) {
+                        "Dispatched 620ms long-press gesture on '$queryText'."
+                    } else {
+                        "Failed to dispatch long-press gesture on '$queryText'."
+                    }
+                )
+            }
+        }
+        return AccessibilityDispatchOutcome(
+            success = false,
+            methodUsed = "ACCESSIBILITY_LONG_CLICK",
+            summary = "No visible UI element matched '$queryText' for long press."
+        )
+    }
+
+    fun selectAllTextInEditableNode(targetHint: String?): AccessibilityDispatchOutcome {
+        val root = rootInActiveWindow ?: return AccessibilityDispatchOutcome(
+            success = false,
+            methodUsed = "ACCESSIBILITY_SET_SELECTION",
+            summary = "No active window root available for text selection."
+        )
+        val editable = findEditableNode(root, targetHint) ?: return AccessibilityDispatchOutcome(
+            success = false,
+            methodUsed = "ACCESSIBILITY_SET_SELECTION",
+            summary = "No editable node found to select text."
+        )
+        if (editable.isPassword) {
+            return AccessibilityDispatchOutcome(
+                success = false,
+                methodUsed = "SECURITY_BLOCK",
+                summary = "Blocked text selection inside password field."
+            )
+        }
+        val len = editable.text?.length ?: 0
+        editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+        }
+        val ok = editable.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+        return AccessibilityDispatchOutcome(
+            success = ok,
+            methodUsed = "ACCESSIBILITY_SET_SELECTION",
+            summary = if (ok) "Selected $len characters in active editable field." else "Field did not accept ACTION_SET_SELECTION."
+        )
+    }
+
+    fun pasteIntoEditableNode(targetHint: String?): AccessibilityDispatchOutcome {
+        val root = rootInActiveWindow ?: return AccessibilityDispatchOutcome(
+            success = false,
+            methodUsed = "ACCESSIBILITY_PASTE",
+            summary = "No active window root available for paste."
+        )
+        val editable = findEditableNode(root, targetHint) ?: return AccessibilityDispatchOutcome(
+            success = false,
+            methodUsed = "ACCESSIBILITY_PASTE",
+            summary = "No editable node found for paste."
+        )
+        if (editable.isPassword) {
+            return AccessibilityDispatchOutcome(
+                success = false,
+                methodUsed = "SECURITY_BLOCK",
+                summary = "Blocked paste into password field."
+            )
+        }
+        editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val ok = editable.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        return AccessibilityDispatchOutcome(
+            success = ok,
+            methodUsed = "ACCESSIBILITY_PASTE",
+            summary = if (ok) "Pasted clipboard payload into active editable node." else "Field rejected ACTION_PASTE."
+        )
+    }
+
+    fun dispatchDirectionalSwipe(direction: String): AccessibilityDispatchOutcome {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val (sx, sy, ex, ey) = when (direction.lowercase().trim()) {
+            "left" -> listOf(w * 0.80f, h * 0.50f, w * 0.20f, h * 0.50f)
+            "right" -> listOf(w * 0.20f, h * 0.50f, w * 0.80f, h * 0.50f)
+            "down" -> listOf(w * 0.50f, h * 0.30f, w * 0.50f, h * 0.75f)
+            else -> listOf(w * 0.50f, h * 0.72f, w * 0.50f, h * 0.28f) // up
+        }
+        val ok = dispatchSwipeGestureSync(sx, sy, ex, ey, 360L)
+        return AccessibilityDispatchOutcome(
+            success = ok,
+            methodUsed = "GESTURE_SWIPE",
+            summary = if (ok) "Swiped ${direction.ifBlank { "up" }} across screen." else "Swipe gesture cancelled."
+        )
+    }
+
     suspend fun dispatchTapGesture(x: Float, y: Float): AccessibilityDispatchOutcome {
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)

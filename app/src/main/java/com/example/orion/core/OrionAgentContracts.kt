@@ -3,23 +3,24 @@ package com.example.orion.core
 import com.example.orion.accessibility.UiNodeSnapshot
 
 /**
- * Core execution phases of ORION's autonomous computer-use loop:
- * OBSERVE -> UNDERSTAND -> PLAN -> ACT -> VERIFY -> RECOVER -> CONTINUE
+ * Core execution phases of ORION's AI-controlled bridge loop:
+ * OBSERVE -> SEND TO AI -> REASON -> VALIDATE -> ACT -> VERIFY -> RECOVER -> CONTINUE
  */
 enum class AgentLoopPhase(val label: String) {
-    IDLE("Standby"),
+    IDLE("Bridge Standby"),
     OBSERVING("Observing Screen"),
     UNDERSTANDING("Analyzing UI State"),
-    PLANNING("Planning Action"),
-    AWAITING_APPROVAL("Awaiting User Approval"),
-    AWAITING_USER_INTERVENTION("User Intervention Required"),
+    PLANNING("AI Reasoning"),
+    AWAITING_APPROVAL("Awaiting Approval"),
+    AWAITING_USER_INTERVENTION("User Intervention"),
     ACTING("Executing Action"),
-    VERIFYING("Verifying Outcome"),
-    RECOVERING("Diagnosing & Recovering"),
+    VERIFYING("Verifying Screen"),
+    RECOVERING("Recovering"),
     PAUSED("Paused"),
     EMERGENCY_STOPPED("Emergency Stopped"),
-    COMPLETED("Mission Completed"),
-    FAILED("Mission Halted")
+    UNSUPPORTED_BLOCKED("Unsupported Action"),
+    COMPLETED("Completed"),
+    FAILED("Halted")
 }
 
 enum class ActionRiskLevel(val label: String) {
@@ -32,7 +33,10 @@ enum class ComputerUseActionType(val code: String) {
     LAUNCH_URL("LAUNCH_URL"),
     LAUNCH_APP("LAUNCH_APP"),
     CLICK_NODE("CLICK_NODE"),
+    LONG_PRESS("LONG_PRESS"),
+    SWIPE("SWIPE"),
     INPUT_TEXT("INPUT_TEXT"),
+    SELECT_TEXT("SELECT_TEXT"),
     COPY_AND_PROMPT_PASTE("COPY_AND_PROMPT_PASTE"),
     SCROLL_DOWN("SCROLL_DOWN"),
     SCROLL_UP("SCROLL_UP"),
@@ -40,7 +44,8 @@ enum class ComputerUseActionType(val code: String) {
     NAVIGATE_BACK("NAVIGATE_BACK"),
     NAVIGATE_HOME("NAVIGATE_HOME"),
     WAIT_AND_OBSERVE("WAIT_AND_OBSERVE"),
-    REQUEST_USER_INTERVENTION("REQUEST_USER_INTERVENTION")
+    REQUEST_USER_INTERVENTION("REQUEST_USER_INTERVENTION"),
+    UNSUPPORTED("UNSUPPORTED")
 }
 
 data class ObservedScreenState(
@@ -55,14 +60,15 @@ data class ObservedScreenState(
     val isMediaProjectionActive: Boolean,
     val sensitiveAuthDetected: Boolean,
     val sensitiveAuthReason: String?,
-    val capturedAtMs: Long
+    val capturedAtMs: Long,
+    val hasScreenshotFrame: Boolean = false
 ) {
     val compositeSignature: String
         get() = "$activePackage|$hierarchyHash|$ocrHash"
 }
 
 data class UiUnderstandingResult(
-    val detectedEnvironment: String, // e.g., "Google Colab (Browser)", "Google Drive", "ORION", "Unknown App"
+    val detectedEnvironment: String,
     val availableControlsSummary: List<String>,
     val detectedPythonTraceback: String?,
     val detectedCudaError: String?,
@@ -88,7 +94,8 @@ data class PlannedMissionStep(
     val expectedPostCondition: String = "",
     val riskLevel: ActionRiskLevel = ActionRiskLevel.SAFE_AUTO,
     val approvalReason: String = "",
-    val timeoutMs: Long = 15_000L
+    val timeoutMs: Long = 15_000L,
+    val unsupportedDetail: String = ""
 )
 
 data class ActionExecutionResult(
@@ -96,7 +103,8 @@ data class ActionExecutionResult(
     val methodUsed: String,
     val outcomeSummary: String,
     val errorDetail: String? = null,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val isUnsupported: Boolean = false
 )
 
 data class VerificationResult(
@@ -104,7 +112,8 @@ data class VerificationResult(
     val screenChanged: Boolean,
     val matchedExpectedText: Boolean,
     val evidenceSummary: String,
-    val failureDiagnosis: String? = null
+    val failureDiagnosis: String? = null,
+    val isUnsupported: Boolean = false
 )
 
 data class RecoveryPlan(
@@ -128,11 +137,11 @@ data class PendingApprovalRequest(
 data class CommandCenterUiState(
     val phase: AgentLoopPhase = AgentLoopPhase.IDLE,
     val activeMissionId: Long? = null,
-    val currentMissionTitle: String = "No active mission",
-    val currentAppLabel: String = "ORION Command Center",
-    val observedScreenSummary: String = "Enable Android AccessibilityService in Settings to observe live app UI trees.",
-    val aiReasoningSummary: String = "Ready. Enter a mission or launch SPIKE LLM Development to generate an execution plan.",
-    val plannedNextAction: String = "Waiting for mission authorization",
+    val currentMissionTitle: String = "No active automation session",
+    val currentAppLabel: String = "ORION Bridge",
+    val observedScreenSummary: String = "Grant Accessibility Service & MediaProjection to let your selected AI see and control Android.",
+    val aiReasoningSummary: String = "Bridge standing by. Configure OpenAI (ChatGPT API) or Gemini in Settings, or use ChatGPT App Handoff.",
+    val plannedNextAction: String = "Waiting for user objective",
     val completedSteps: Int = 0,
     val totalSteps: Int = 0,
     val activeRetryCount: Int = 0,
@@ -142,7 +151,7 @@ data class CommandCenterUiState(
     val pendingApproval: PendingApprovalRequest? = null,
     val draftPlanMissionGoal: String = "",
     val draftPlannedSteps: List<PlannedMissionStep> = emptyList(),
-    val activeReasoningProviderLabel: String = "On-Device Planner (Add API Key in Settings for Live LLM)"
+    val activeReasoningProviderLabel: String = "ChatGPT / OpenAI API"
 ) {
     val progressFraction: Float
         get() = if (totalSteps <= 0) 0f else (completedSteps.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)

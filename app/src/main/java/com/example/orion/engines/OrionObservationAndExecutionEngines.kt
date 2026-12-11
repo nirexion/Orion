@@ -22,7 +22,10 @@ import com.example.vision.OrionVisionStateHolder
  */
 class OrionObservationEngine(private val context: Context) {
 
-    fun observeCurrentScreen(): ObservedScreenState {
+    fun observeCurrentScreen(requestVisualFrame: Boolean = false): ObservedScreenState {
+        if (requestVisualFrame && OrionVisionStateHolder.state.value.isLiveMediaProjectionActive) {
+            OrionVisionStateHolder.requestSingleCaptureFrame()
+        }
         val service = OrionAccessibilityStateBus.getActiveService()
         val accSnap = service?.refreshHierarchySnapshot(force = true)
             ?: OrionAccessibilityStateBus.snapshot.value
@@ -52,7 +55,8 @@ class OrionObservationEngine(private val context: Context) {
             isMediaProjectionActive = visionSnap.isLiveMediaProjectionActive,
             sensitiveAuthDetected = accSnap.sensitiveAuthDetected,
             sensitiveAuthReason = accSnap.sensitiveAuthReason,
-            capturedAtMs = System.currentTimeMillis()
+            capturedAtMs = System.currentTimeMillis(),
+            hasScreenshotFrame = visionSnap.hasActiveTemporaryScreenshot && !accSnap.sensitiveAuthDetected
         )
     }
 
@@ -283,6 +287,37 @@ class OrionActionEngine(private val context: Context) {
                 }
             }
 
+            ComputerUseActionType.LONG_PRESS -> {
+                if (service == null) {
+                    ActionExecutionResult(
+                        executed = false,
+                        methodUsed = "ACCESSIBILITY_REQUIRED",
+                        outcomeSummary = "Cannot long-press '${step.targetLabel}': ORION AccessibilityService is not enabled.",
+                        errorDetail = "Enable ORION AccessibilityService in Android Settings.",
+                        durationMs = System.currentTimeMillis() - start
+                    )
+                } else {
+                    val res = service.longPressNodeByTextOrId(step.targetLabel, step.targetResourceId.ifBlank { null })
+                    ActionExecutionResult(res.success, res.methodUsed, res.summary, if (res.success) null else res.summary, System.currentTimeMillis() - start)
+                }
+            }
+
+            ComputerUseActionType.SWIPE -> {
+                if (service == null) {
+                    ActionExecutionResult(
+                        executed = false,
+                        methodUsed = "ACCESSIBILITY_REQUIRED",
+                        outcomeSummary = "Cannot swipe: ORION AccessibilityService is not enabled.",
+                        errorDetail = "Enable ORION AccessibilityService in Android Settings.",
+                        durationMs = System.currentTimeMillis() - start
+                    )
+                } else {
+                    val dir = step.targetLabel.ifBlank { step.textPayload.ifBlank { "up" } }
+                    val res = service.dispatchDirectionalSwipe(dir)
+                    ActionExecutionResult(res.success, res.methodUsed, res.summary, if (res.success) null else res.summary, System.currentTimeMillis() - start)
+                }
+            }
+
             ComputerUseActionType.INPUT_TEXT -> {
                 if (service == null) {
                     ActionExecutionResult(
@@ -304,18 +339,33 @@ class OrionActionEngine(private val context: Context) {
                 }
             }
 
+            ComputerUseActionType.SELECT_TEXT -> {
+                if (service == null) {
+                    ActionExecutionResult(
+                        executed = false,
+                        methodUsed = "ACCESSIBILITY_REQUIRED",
+                        outcomeSummary = "Cannot select text: ORION AccessibilityService is not enabled.",
+                        errorDetail = "Enable ORION AccessibilityService in Android Settings.",
+                        durationMs = System.currentTimeMillis() - start
+                    )
+                } else {
+                    val res = service.selectAllTextInEditableNode(step.targetLabel.ifBlank { null })
+                    ActionExecutionResult(res.success, res.methodUsed, res.summary, if (res.success) null else res.summary, System.currentTimeMillis() - start)
+                }
+            }
+
             ComputerUseActionType.COPY_AND_PROMPT_PASTE -> {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText(step.title, step.textPayload))
-                // If AccessibilityService is active and an editable node is focused, attempt direct injection too
-                val direct = service?.inputTextInEditableNode(step.targetLabel.ifBlank { null }, step.textPayload)
+                val pasted = service?.pasteIntoEditableNode(step.targetLabel.ifBlank { null })
+                val direct = if (pasted?.success == true) pasted else service?.inputTextInEditableNode(step.targetLabel.ifBlank { null }, step.textPayload)
                 ActionExecutionResult(
                     executed = true,
-                    methodUsed = if (direct?.success == true) "CLIPBOARD_AND_SET_TEXT" else "CLIPBOARD_STAGED",
+                    methodUsed = direct?.takeIf { it.success }?.methodUsed ?: "CLIPBOARD_STAGED",
                     outcomeSummary = if (direct?.success == true) {
-                        "Staged validated code in clipboard and injected into active editor."
+                        "Copied and pasted validated payload (${step.textPayload.length} chars) into active editor."
                     } else {
-                        "Staged validated code (${step.textPayload.length} chars) in clipboard ready for Colab cell paste."
+                        "Staged validated payload (${step.textPayload.length} chars) in Android clipboard ready for Colab cell paste."
                     },
                     durationMs = System.currentTimeMillis() - start
                 )
@@ -401,6 +451,19 @@ class OrionActionEngine(private val context: Context) {
                     durationMs = System.currentTimeMillis() - start
                 )
             }
+
+            ComputerUseActionType.UNSUPPORTED -> {
+                ActionExecutionResult(
+                    executed = false,
+                    methodUsed = "UNSUPPORTED_OPERATION",
+                    outcomeSummary = step.unsupportedDetail.ifBlank {
+                        "Operation '${step.title}' is not supported by official Android UI automation."
+                    },
+                    errorDetail = step.unsupportedDetail.ifBlank { "Unsupported operation." },
+                    durationMs = System.currentTimeMillis() - start,
+                    isUnsupported = true
+                )
+            }
         }
     }
 }
@@ -418,6 +481,16 @@ class OrionVerificationEngine {
         after: ObservedScreenState,
         afterUnderstanding: UiUnderstandingResult
     ): VerificationResult {
+        if (actionResult.isUnsupported || step.actionType == ComputerUseActionType.UNSUPPORTED) {
+            return VerificationResult(
+                verified = false,
+                screenChanged = false,
+                matchedExpectedText = false,
+                evidenceSummary = "UNSUPPORTED: ${actionResult.outcomeSummary}",
+                failureDiagnosis = actionResult.errorDetail ?: actionResult.outcomeSummary,
+                isUnsupported = true
+            )
+        }
         if (!actionResult.executed) {
             return VerificationResult(
                 verified = false,

@@ -9,6 +9,10 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.orion.bridge.BridgeProviderType
+import com.example.orion.bridge.ConversationOwnershipMode
+import com.example.orion.bridge.ObservationCaptureMode
+import com.example.orion.bridge.ScreenshotRetentionPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -16,8 +20,12 @@ private val Context.orionDataStore: DataStore<Preferences> by preferencesDataSto
     name = "orion_operating_preferences"
 )
 
+/**
+ * Operational settings & opaque provider conversation pointers ONLY.
+ * Never stores chat transcripts or plaintext API secrets.
+ */
 data class OrionUserPreferences(
-    val selectedModelId: String = "gemini-2.5-flash",
+    val selectedModelId: String = BridgeProviderType.OPENAI.defaultModel,
     val selectedProfile: String = "PRO",
     val safetyPolicy: String = "AUTO_SAFE_CONFIRM_SENSITIVE",
     val autonomousMobileOperatorMode: Boolean = true,
@@ -27,10 +35,18 @@ data class OrionUserPreferences(
     val backendGatewayUrl: String = "",
     val optionalCloudSyncEnabled: Boolean = false,
     val memoryAutoCapture: Boolean = true,
-    // ORION Autonomous Agent & SPIKE Configuration
-    val reasoningProviderId: String = "GEMINI", // GEMINI, OPENAI, ANTHROPIC, OLLAMA, CUSTOM
-    val reasoningModelId: String = "gemini-2.5-flash",
-    val reasoningEndpointUrl: String = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+    // Primary AI Bridge Configuration (ChatGPT / OpenAI primary default)
+    val reasoningProviderId: String = BridgeProviderType.OPENAI.id,
+    val reasoningModelId: String = BridgeProviderType.OPENAI.defaultModel,
+    val reasoningEndpointUrl: String = BridgeProviderType.OPENAI.defaultEndpoint,
+    val conversationOwnershipMode: String = ConversationOwnershipMode.PROVIDER_API_MANAGED.name,
+    val enableStreamingResponses: Boolean = true,
+    val observationCaptureMode: String = ObservationCaptureMode.AFTER_ACTION.code,
+    val screenshotRetentionPolicy: String = ScreenshotRetentionPolicy.IMMEDIATE_AFTER_TRANSMIT.code,
+    // Opaque provider-owned conversation pointers (preserved across restarts without duplicating history)
+    val providerConversationId: String = "",
+    val lastProviderResponseId: String = "",
+    // Google Colab & SPIKE Configuration
     val colabNotebookUrl: String = "https://colab.research.google.com/",
     val spikeDriveRootPath: String = "/content/drive/MyDrive/SPIKE/teacher_student_v2",
     val maxRetryLimit: Int = 3,
@@ -53,6 +69,12 @@ class OrionPreferencesStore(private val context: Context) {
         val REASONING_PROVIDER_ID = stringPreferencesKey("reasoning_provider_id")
         val REASONING_MODEL_ID = stringPreferencesKey("reasoning_model_id")
         val REASONING_ENDPOINT_URL = stringPreferencesKey("reasoning_endpoint_url")
+        val CONVERSATION_OWNERSHIP_MODE = stringPreferencesKey("conversation_ownership_mode")
+        val ENABLE_STREAMING = booleanPreferencesKey("enable_streaming_responses")
+        val OBSERVATION_CAPTURE_MODE = stringPreferencesKey("observation_capture_mode")
+        val SCREENSHOT_RETENTION_POLICY = stringPreferencesKey("screenshot_retention_policy")
+        val PROVIDER_CONVERSATION_ID = stringPreferencesKey("provider_conversation_id")
+        val LAST_PROVIDER_RESPONSE_ID = stringPreferencesKey("last_provider_response_id")
         val COLAB_NOTEBOOK_URL = stringPreferencesKey("colab_notebook_url")
         val SPIKE_DRIVE_ROOT_PATH = stringPreferencesKey("spike_drive_root_path")
         val MAX_RETRY_LIMIT = intPreferencesKey("max_retry_limit")
@@ -61,7 +83,7 @@ class OrionPreferencesStore(private val context: Context) {
 
     val preferencesFlow: Flow<OrionUserPreferences> = context.orionDataStore.data.map { prefs ->
         OrionUserPreferences(
-            selectedModelId = prefs[Keys.SELECTED_MODEL_ID] ?: "gemini-2.5-flash",
+            selectedModelId = prefs[Keys.SELECTED_MODEL_ID] ?: BridgeProviderType.OPENAI.defaultModel,
             selectedProfile = prefs[Keys.SELECTED_PROFILE] ?: "PRO",
             safetyPolicy = prefs[Keys.SAFETY_POLICY] ?: "AUTO_SAFE_CONFIRM_SENSITIVE",
             autonomousMobileOperatorMode = prefs[Keys.AUTONOMOUS_OPERATOR_MODE] ?: true,
@@ -71,16 +93,94 @@ class OrionPreferencesStore(private val context: Context) {
             backendGatewayUrl = prefs[Keys.BACKEND_GATEWAY_URL] ?: "",
             optionalCloudSyncEnabled = prefs[Keys.CLOUD_SYNC_ENABLED] ?: false,
             memoryAutoCapture = prefs[Keys.MEMORY_AUTO_CAPTURE] ?: true,
-            reasoningProviderId = prefs[Keys.REASONING_PROVIDER_ID] ?: "GEMINI",
-            reasoningModelId = prefs[Keys.REASONING_MODEL_ID] ?: "gemini-2.5-flash",
+            reasoningProviderId = prefs[Keys.REASONING_PROVIDER_ID] ?: BridgeProviderType.OPENAI.id,
+            reasoningModelId = prefs[Keys.REASONING_MODEL_ID] ?: BridgeProviderType.OPENAI.defaultModel,
             reasoningEndpointUrl = prefs[Keys.REASONING_ENDPOINT_URL]
-                ?: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                ?: BridgeProviderType.OPENAI.defaultEndpoint,
+            conversationOwnershipMode = prefs[Keys.CONVERSATION_OWNERSHIP_MODE]
+                ?: ConversationOwnershipMode.PROVIDER_API_MANAGED.name,
+            enableStreamingResponses = prefs[Keys.ENABLE_STREAMING] ?: true,
+            observationCaptureMode = prefs[Keys.OBSERVATION_CAPTURE_MODE]
+                ?: ObservationCaptureMode.AFTER_ACTION.code,
+            screenshotRetentionPolicy = prefs[Keys.SCREENSHOT_RETENTION_POLICY]
+                ?: ScreenshotRetentionPolicy.IMMEDIATE_AFTER_TRANSMIT.code,
+            providerConversationId = prefs[Keys.PROVIDER_CONVERSATION_ID] ?: "",
+            lastProviderResponseId = prefs[Keys.LAST_PROVIDER_RESPONSE_ID] ?: "",
             colabNotebookUrl = prefs[Keys.COLAB_NOTEBOOK_URL] ?: "https://colab.research.google.com/",
             spikeDriveRootPath = prefs[Keys.SPIKE_DRIVE_ROOT_PATH]
                 ?: "/content/drive/MyDrive/SPIKE/teacher_student_v2",
             maxRetryLimit = (prefs[Keys.MAX_RETRY_LIMIT] ?: 3).coerceIn(1, 6),
             preserveOriginalWeightsLock = prefs[Keys.PRESERVE_WEIGHTS_LOCK] ?: true
         )
+    }
+
+    suspend fun setReasoningProvider(
+        providerId: String,
+        modelId: String,
+        endpointUrl: String,
+        ownershipMode: ConversationOwnershipMode = ConversationOwnershipMode.PROVIDER_API_MANAGED,
+        enableStreaming: Boolean = true
+    ) {
+        context.orionDataStore.edit { prefs ->
+            val normalizedProvider = providerId.uppercase().trim()
+            val previousProvider = prefs[Keys.REASONING_PROVIDER_ID]
+            prefs[Keys.REASONING_PROVIDER_ID] = normalizedProvider
+            prefs[Keys.REASONING_MODEL_ID] = modelId.trim()
+            prefs[Keys.REASONING_ENDPOINT_URL] = endpointUrl.trim()
+            prefs[Keys.SELECTED_MODEL_ID] = modelId.trim()
+            prefs[Keys.CONVERSATION_OWNERSHIP_MODE] = ownershipMode.name
+            prefs[Keys.ENABLE_STREAMING] = enableStreaming
+            // Reset opaque conversation pointer only when the user explicitly switches AI providers
+            if (previousProvider != null && previousProvider != normalizedProvider) {
+                prefs[Keys.PROVIDER_CONVERSATION_ID] = ""
+                prefs[Keys.LAST_PROVIDER_RESPONSE_ID] = ""
+            }
+        }
+    }
+
+    suspend fun setConversationOwnershipMode(mode: ConversationOwnershipMode) {
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.CONVERSATION_OWNERSHIP_MODE] = mode.name
+        }
+    }
+
+    suspend fun saveProviderConversationPointer(
+        providerId: String,
+        conversationId: String,
+        lastResponseId: String
+    ) {
+        context.orionDataStore.edit { prefs ->
+            val active = prefs[Keys.REASONING_PROVIDER_ID] ?: BridgeProviderType.OPENAI.id
+            if (active.equals(providerId, ignoreCase = true)) {
+                prefs[Keys.PROVIDER_CONVERSATION_ID] = conversationId.trim()
+                prefs[Keys.LAST_PROVIDER_RESPONSE_ID] = lastResponseId.trim()
+            }
+        }
+    }
+
+    suspend fun setObservationPolicies(
+        captureMode: ObservationCaptureMode,
+        retentionPolicy: ScreenshotRetentionPolicy
+    ) {
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.OBSERVATION_CAPTURE_MODE] = captureMode.code
+            prefs[Keys.SCREENSHOT_RETENTION_POLICY] = retentionPolicy.code
+        }
+    }
+
+    suspend fun setSpikeConfiguration(
+        colabNotebookUrl: String,
+        driveRootPath: String,
+        maxRetries: Int,
+        preserveWeightsLock: Boolean
+    ) {
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.COLAB_NOTEBOOK_URL] = colabNotebookUrl.trim().ifBlank { "https://colab.research.google.com/" }
+            prefs[Keys.SPIKE_DRIVE_ROOT_PATH] = driveRootPath.trim()
+                .ifBlank { "/content/drive/MyDrive/SPIKE/teacher_student_v2" }
+            prefs[Keys.MAX_RETRY_LIMIT] = maxRetries.coerceIn(1, 6)
+            prefs[Keys.PRESERVE_WEIGHTS_LOCK] = preserveWeightsLock
+        }
     }
 
     suspend fun setAutonomousMobileOperatorMode(enabled: Boolean) {
@@ -116,29 +216,5 @@ class OrionPreferencesStore(private val context: Context) {
 
     suspend fun setMemoryAutoCapture(enabled: Boolean) {
         context.orionDataStore.edit { prefs -> prefs[Keys.MEMORY_AUTO_CAPTURE] = enabled }
-    }
-
-    suspend fun setReasoningProvider(providerId: String, modelId: String, endpointUrl: String) {
-        context.orionDataStore.edit { prefs ->
-            prefs[Keys.REASONING_PROVIDER_ID] = providerId.uppercase().trim()
-            prefs[Keys.REASONING_MODEL_ID] = modelId.trim()
-            prefs[Keys.REASONING_ENDPOINT_URL] = endpointUrl.trim()
-            prefs[Keys.SELECTED_MODEL_ID] = modelId.trim()
-        }
-    }
-
-    suspend fun setSpikeConfiguration(
-        colabNotebookUrl: String,
-        driveRootPath: String,
-        maxRetries: Int,
-        preserveWeightsLock: Boolean
-    ) {
-        context.orionDataStore.edit { prefs ->
-            prefs[Keys.COLAB_NOTEBOOK_URL] = colabNotebookUrl.trim().ifBlank { "https://colab.research.google.com/" }
-            prefs[Keys.SPIKE_DRIVE_ROOT_PATH] = driveRootPath.trim()
-                .ifBlank { "/content/drive/MyDrive/SPIKE/teacher_student_v2" }
-            prefs[Keys.MAX_RETRY_LIMIT] = maxRetries.coerceIn(1, 6)
-            prefs[Keys.PRESERVE_WEIGHTS_LOCK] = preserveWeightsLock
-        }
     }
 }

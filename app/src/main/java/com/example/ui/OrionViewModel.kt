@@ -903,8 +903,11 @@ class OrionViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runCalibrationOcrDiagnostic() {
-        viewModelScope.launch {
-            OrionVisionStateHolder.runSyntheticScreenDiagnostic()
+        if (visionState.value.isLiveMediaProjectionActive) {
+            OrionVisionStateHolder.requestSingleCaptureFrame()
+            _statusToastMessage.value = "Requested fresh live MediaProjection capture frame."
+        } else {
+            _statusToastMessage.value = "Enable live screen capture via Android MediaProjection consent first."
         }
     }
 

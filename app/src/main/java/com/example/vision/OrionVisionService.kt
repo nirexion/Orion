@@ -118,8 +118,9 @@ class OrionVisionService : Service() {
                 null
             } ?: return@setOnImageAvailableListener
 
-            // Throttle OCR processing to 1 frame every 2.5 seconds for battery & thermal efficiency
-            if (now - lastFrameProcessedAt < 2500L) {
+            OrionVisionStateHolder.enforceRetentionExpiryNow(now)
+
+            if (!OrionVisionStateHolder.shouldProcessIncomingProjectionFrame(now, lastFrameProcessedAt)) {
                 image.close()
                 return@setOnImageAvailableListener
             }
@@ -146,7 +147,7 @@ class OrionVisionService : Service() {
                         try {
                             OrionVisionStateHolder.analyzeBitmapWithMlKit(
                                 bitmap = cropped,
-                                sourceLabel = "MediaProjection Live Frame"
+                                sourceLabel = "MediaProjection Authorized Screen"
                             )
                         } finally {
                             if (!cropped.isRecycled) cropped.recycle()
@@ -171,9 +172,10 @@ class OrionVisionService : Service() {
             mainHandler
         )
 
+        val activeMode = OrionVisionStateHolder.state.value.observationMode.label
         OrionVisionStateHolder.setLiveCaptureStatus(
             active = true,
-            notice = "MediaProjection active (${captureWidth}x${captureHeight} @ 0.4fps battery-conscious OCR)."
+            notice = "MediaProjection authorized (${captureWidth}x${captureHeight} • Mode: $activeMode)."
         )
     }
 
