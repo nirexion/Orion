@@ -3,6 +3,7 @@ package com.example.orion.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.agent.OrionEmergencyStopBus
@@ -25,12 +26,11 @@ import com.example.orion.bridge.ScreenshotRetentionPolicy
 import com.example.orion.core.AgentLoopPhase
 import com.example.orion.core.CommandCenterUiState
 import com.example.orion.core.OrionSecureCredentialVault
-import com.example.orion.engines.OrionObservationEngine
-import com.example.orion.engines.OrionUiUnderstandingEngine
 import com.example.orion.orchestrator.OrionTaskOrchestrator
 import com.example.orion.reasoning.AiProviderConfig
 import com.example.orion.spike.SpikeWorkspaceSnapshot
 import com.example.overlay.OrionOverlayBus
+import com.example.overlay.OrionOverlayService
 import com.example.overlay.OverlayBridgeState
 import com.example.ui.components.OrionOrbState
 import com.example.vision.OrionVisionService
@@ -38,6 +38,7 @@ import com.example.vision.OrionVisionStateHolder
 import com.example.vision.VisionPerceptionState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -48,14 +49,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/**
- * Exact 5-Tab Navigation Architecture (Section 11):
- * 1. Bridge     — AI connection and current provider-owned session
- * 2. Vision     — Live authorized screen observation
- * 3. Automation — Active task and verified action execution
- * 4. Activity   — Operational logs and recovery
- * 5. Settings   — Provider, permissions, and security
- */
 enum class OrionTab(val route: String, val label: String) {
     BRIDGE("bridge", "Bridge"),
     VISION("vision", "Vision"),
@@ -63,6 +56,12 @@ enum class OrionTab(val route: String, val label: String) {
     ACTIVITY("activity", "Activity"),
     SETTINGS("settings", "Settings")
 }
+
+data class OpenAiModelPreset(
+    val id: String,
+    val label: String,
+    val subtitle: String
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OrionAgentViewModel(application: Application) : AndroidViewModel(application) {
@@ -72,6 +71,14 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     private val prefsStore = OrionPreferencesStore(appContext)
     val credentialVault = OrionSecureCredentialVault(appContext)
 
+    val openAiModels: List<OpenAiModelPreset> = listOf(
+        OpenAiModelPreset("gpt-4o", "GPT-4o", "Fast multimodal screen vision & tool calling"),
+        OpenAiModelPreset("gpt-4.1", "GPT-4.1", "High-precision Colab code & UI reasoning"),
+        OpenAiModelPreset("o4-mini", "o4-mini", "Deep multi-step error & traceback reasoning")
+    )
+
+    val providerTypes: List<BridgeProviderType> = listOf(BridgeProviderType.OPENAI)
+
     val bridgeManager = ConversationBridgeManager(
         onPersistConversationPointer = { providerId, convId, respId ->
             prefsStore.saveProviderConversationPointer(providerId, convId, respId)
@@ -79,8 +86,6 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     )
 
     val orchestrator = OrionTaskOrchestrator(appContext, dao, bridgeManager, viewModelScope)
-
-    val providerTypes: List<BridgeProviderType> = BridgeProviderType.entries
 
     private val _currentTab = MutableStateFlow(OrionTab.BRIDGE)
     val currentTab: StateFlow<OrionTab> = _currentTab.asStateFlow()
@@ -159,19 +164,33 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         OrionOverlayBus.onApprovePendingRequested = {
             orchestrator.respondToPendingApproval(true)
         }
+        OrionOverlayBus.onDenyPendingRequested = {
+            orchestrator.respondToPendingApproval(false)
+        }
         OrionOverlayBus.onRefreshObservationRequested = {
             orchestrator.refreshLiveObservationNow(requestVisualFrame = true)
         }
+        OrionOverlayBus.onStepObserveAndSendRequested = {
+            observeAndSendToSelectedAi()
+        }
+        OrionOverlayBus.onRunLiveLoopRequested = { promptFromOverlay ->
+            val targetObjective = promptFromOverlay.ifBlank {
+                _missionInputText.value.ifBlank {
+                    "Inspect the visible Google Colab screen, connect runtime if needed, and continue the active workflow."
+                }
+            }
+            launchLiveAiBridgeSession(targetObjective)
+        }
         OrionOverlayBus.onQuickPromptSubmitted = { objective ->
-            planMissionFromInput(objective)
+            launchLiveAiBridgeSession(objective)
         }
 
+        // Keep OpenAI Responses API server-side state hydrated & synced with the Floating HUD
         viewModelScope.launch {
             userPreferences.collect { prefs ->
-                val providerType = BridgeProviderType.fromId(prefs.reasoningProviderId)
-                val ownership = runCatching {
-                    ConversationOwnershipMode.valueOf(prefs.conversationOwnershipMode)
-                }.getOrDefault(ConversationOwnershipMode.PROVIDER_API_MANAGED)
+                val resolvedModel = prefs.reasoningModelId
+                    .takeIf { id -> openAiModels.any { it.id == id } || id.startsWith("gpt-") || id.startsWith("o") }
+                    ?: BridgeProviderType.OPENAI.defaultModel
                 val obsMode = ObservationCaptureMode.fromCode(prefs.observationCaptureMode)
                 val retPolicy = ScreenshotRetentionPolicy.fromCode(prefs.screenshotRetentionPolicy)
 
@@ -182,38 +201,65 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                     prefs.preserveOriginalWeightsLock
                 )
                 bridgeManager.hydrateFromPreferences(
-                    providerType = providerType,
-                    modelId = prefs.reasoningModelId,
-                    ownershipMode = ownership,
-                    hasApiKey = !credentialVault.getApiKey(providerType.id).isNullOrBlank(),
+                    providerType = BridgeProviderType.OPENAI,
+                    modelId = resolvedModel,
+                    ownershipMode = ConversationOwnershipMode.PROVIDER_API_MANAGED,
+                    hasApiKey = hasOpenAiApiKey(),
                     savedConversationId = prefs.providerConversationId,
                     savedLastResponseId = prefs.lastProviderResponseId
                 )
 
+                val pointerLabel = prefs.lastProviderResponseId.ifBlank {
+                    prefs.providerConversationId.ifBlank { "New OpenAI Thread" }
+                }
+
                 OrionOverlayBus.updateState {
                     it.copy(
-                        selectedModelId = prefs.reasoningModelId,
-                        selectedModelDisplay = "${providerType.displayName} • ${prefs.reasoningModelId}",
-                        activeProviderId = providerType.id
+                        selectedModelId = resolvedModel,
+                        selectedModelDisplay = "OpenAI • $resolvedModel",
+                        activeProviderId = BridgeProviderType.OPENAI.id,
+                        serverThreadPointer = pointerLabel,
+                        chatHistoryPolicyLabel = "History on OpenAI Servers Only"
                     )
                 }
-                com.example.overlay.OrionOverlayService.syncTelemetry(appContext)
+                OrionOverlayService.syncTelemetry(appContext)
             }
         }
 
         viewModelScope.launch {
-            commandCenterState.collect { cmd ->
-                OrionOverlayBus.updateState {
-                    it.copy(
-                        taskStatusText = "${cmd.phase.label} • ${cmd.completedSteps}/${cmd.totalSteps} verified",
-                        lastMiniChatReply = cmd.aiReasoningSummary,
-                        hasPendingApproval = cmd.pendingApproval != null
+            combine(commandCenterState, bridgeSessionState) { cmd, session -> cmd to session }
+                .collect { (cmd, session) ->
+                    val pointer = session.lastProviderResponseId?.ifBlank { null }
+                        ?: session.providerConversationId?.ifBlank { null }
+                        ?: "New OpenAI Thread"
+                    val isActiveLoop = cmd.phase in setOf(
+                        AgentLoopPhase.OBSERVING,
+                        AgentLoopPhase.UNDERSTANDING,
+                        AgentLoopPhase.PLANNING,
+                        AgentLoopPhase.ACTING,
+                        AgentLoopPhase.VERIFYING,
+                        AgentLoopPhase.RECOVERING
                     )
+                    OrionOverlayBus.updateState {
+                        it.copy(
+                            serverThreadPointer = pointer,
+                            taskStatusText = "${cmd.phase.label} • ${cmd.completedSteps}/${cmd.totalSteps} verified",
+                            lastMiniChatReply = cmd.aiReasoningSummary,
+                            isLoopActive = isActiveLoop,
+                            isPaused = cmd.isPaused,
+                            hasPendingApproval = cmd.pendingApproval != null,
+                            pendingApprovalSummary = cmd.pendingApproval?.let { req ->
+                                "${req.stepTitle}: ${req.reason}"
+                            }.orEmpty()
+                        )
+                    }
+                    OrionOverlayService.syncTelemetry(appContext)
                 }
-                com.example.overlay.OrionOverlayService.syncTelemetry(appContext)
-            }
         }
     }
+
+    fun hasOpenAiApiKey(): Boolean =
+        !credentialVault.getApiKey(BridgeProviderType.OPENAI.id).isNullOrBlank()
 
     fun selectTab(tab: OrionTab) {
         _currentTab.value = tab
@@ -236,6 +282,10 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun observeAndSendToSelectedAi(customPrompt: String = "") {
+        if (!hasOpenAiApiKey()) {
+            _toastBanner.value = "Add your OpenAI API key in the OpenAI Vault sheet first."
+            return
+        }
         val objective = customPrompt.ifBlank { _missionInputText.value }
         orchestrator.observeAndSendToSelectedAi(
             objective = objective,
@@ -243,10 +293,90 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    /**
+     * Primary minimal-launcher flow:
+     * 1. Saves Colab URL preference.
+     * 2. Docks the Floating Control Overlay HUD over Google Colab.
+     * 3. Opens Google Colab directly in the Android browser.
+     * 4. Optionally arms/starts the verified OpenAI Responses API loop once Colab comes to foreground.
+     */
+    fun launchFloatingBridgeAndOpenColab(
+        colabUrlInput: String,
+        objectiveInput: String,
+        startLoopImmediately: Boolean = true
+    ) {
+        val cleanUrl = colabUrlInput.trim().ifBlank { "https://colab.research.google.com/" }
+        val normalizedUrl = if (cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
+            cleanUrl
+        } else {
+            "https://$cleanUrl"
+        }
+
+        if (!hasOpenAiApiKey()) {
+            _toastBanner.value = "Configure your OpenAI API key in the Vault before launching the bridge."
+            return
+        }
+
+        if (!Settings.canDrawOverlays(appContext)) {
+            _toastBanner.value = "Grant Floating Overlay permission so ORION can dock over Google Colab."
+            return
+        }
+
+        val cleanObjective = objectiveInput.trim().ifBlank {
+            "Inspect the open Google Colab notebook, check runtime status, and help complete the active workflow."
+        }
+        _missionInputText.value = cleanObjective
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = userPreferences.value
+            prefsStore.setSpikeConfiguration(
+                colabNotebookUrl = normalizedUrl,
+                driveRootPath = prefs.spikeDriveRootPath,
+                maxRetries = prefs.maxRetryLimit,
+                preserveWeightsLock = prefs.preserveOriginalWeightsLock
+            )
+        }
+
+        // 1. Start the draggable Floating Control Overlay HUD
+        OrionOverlayService.startOverlay(appContext)
+
+        // 2. Open Google Colab directly in the browser
+        val browserOpened = runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(normalizedUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(viewIntent)
+            true
+        }.getOrDefault(false)
+
+        if (!browserOpened) {
+            _toastBanner.value = "Floating HUD active, but could not open URL: $normalizedUrl"
+            return
+        }
+
+        // 3. Start verified OpenAI loop after giving Colab a brief moment to draw
+        if (startLoopImmediately) {
+            viewModelScope.launch {
+                delay(1400L)
+                orchestrator.launchLiveAiControlledBridgeSession(
+                    objective = cleanObjective,
+                    bridgeConfig = buildCurrentBridgeConfig(),
+                    maxRetries = userPreferences.value.maxRetryLimit
+                )
+            }
+        } else {
+            _toastBanner.value = "Floating ORION orb docked over Google Colab. Tap the orb to Send Screen or Run Loop."
+        }
+    }
+
     fun launchLiveAiBridgeSession(customObjective: String? = null) {
+        if (!hasOpenAiApiKey()) {
+            _toastBanner.value = "Add your OpenAI API key in the OpenAI Vault first."
+            return
+        }
         val objective = (customObjective ?: _missionInputText.value).trim()
         if (objective.isEmpty()) {
-            _toastBanner.value = "Enter an objective first, or choose the SPIKE or Colab Verification mission."
+            _toastBanner.value = "Enter a Google Colab objective first."
             return
         }
         _missionInputText.value = objective
@@ -255,75 +385,20 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             bridgeConfig = buildCurrentBridgeConfig(),
             maxRetries = userPreferences.value.maxRetryLimit
         )
-        _currentTab.value = OrionTab.BRIDGE
     }
 
-    fun handoffCurrentScreenToChatGptApp() {
-        val observer = OrionObservationEngine(appContext)
-        val understandingEngine = OrionUiUnderstandingEngine()
-        val observed = observer.observeCurrentScreen(requestVisualFrame = false)
-        val understood = understandingEngine.understand(observed)
-        val (_, msg) = bridgeManager.launchExplicitChatGptAppHandoff(
-            context = appContext,
-            objective = _missionInputText.value,
-            observed = observed,
-            understanding = understood
-        )
-        _toastBanner.value = msg
-    }
-
-    fun planMissionFromInput(customObjective: String? = null) {
-        val objective = (customObjective ?: _missionInputText.value).trim()
-        if (objective.isEmpty()) {
-            _toastBanner.value = "Enter an objective for ORION first."
+    fun toggleFloatingOverlay() {
+        if (!Settings.canDrawOverlays(appContext)) {
+            _toastBanner.value = "Grant Display Over Other Apps permission first."
             return
         }
-        _missionInputText.value = objective
-        orchestrator.generateMissionPlanPreview(
-            objective = objective,
-            providerConfig = buildLegacyReasoningConfig()
-        )
-        _currentTab.value = OrionTab.AUTOMATION
-    }
-
-    fun planSpikeAutonomousMission() {
-        val prompt = "Continue developing my SPIKE LLM project."
-        _missionInputText.value = prompt
-        orchestrator.generateMissionPlanPreview(
-            objective = prompt,
-            providerConfig = buildLegacyReasoningConfig()
-        )
-        _currentTab.value = OrionTab.AUTOMATION
-    }
-
-    fun planColabVerificationMission() {
-        val prompt = "Open Google Colab, inspect notebook state, execute harmless Python test cell, and verify output."
-        _missionInputText.value = prompt
-        orchestrator.generateMissionPlanPreview(
-            objective = prompt,
-            providerConfig = buildLegacyReasoningConfig(),
-            isColabVerificationCell = true
-        )
-        _currentTab.value = OrionTab.AUTOMATION
-    }
-
-    fun authorizeAndStartMission() {
-        val prefs = userPreferences.value
-        orchestrator.authorizeAndLaunchDraftMission(
-            bridgeConfig = buildCurrentBridgeConfig(),
-            maxRetries = prefs.maxRetryLimit
-        )
-        _currentTab.value = OrionTab.BRIDGE
-    }
-
-    fun resumeMission(taskId: Long) {
-        val prefs = userPreferences.value
-        orchestrator.resumePersistedMission(
-            taskId = taskId,
-            bridgeConfig = buildCurrentBridgeConfig(),
-            maxRetries = prefs.maxRetryLimit
-        )
-        _currentTab.value = OrionTab.BRIDGE
+        if (overlayState.value.isRunning) {
+            OrionOverlayService.stopOverlay(appContext)
+            _toastBanner.value = "Floating ORION HUD hidden."
+        } else {
+            OrionOverlayService.startOverlay(appContext)
+            _toastBanner.value = "Floating ORION HUD docked."
+        }
     }
 
     fun respondToApproval(approved: Boolean) {
@@ -336,15 +411,23 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     fun triggerEmergencyStop() {
         orchestrator.triggerEmergencyStop()
-        _toastBanner.value = "Emergency Stop activated. All Android actions halted immediately."
+        _toastBanner.value = "Emergency Stop activated. All automation halted immediately."
+    }
+
+    fun startNewOpenAiServerThread() {
+        viewModelScope.launch(Dispatchers.IO) {
+            bridgeManager.resetProviderConversation(BridgeProviderType.OPENAI.id)
+            OrionVisionStateHolder.purgeTemporaryScreenshots("Started new OpenAI server-side thread; temporary screenshots purged.")
+            _toastBanner.value = "Started a clean OpenAI server-side thread. Zero local chat retained."
+        }
     }
 
     fun terminateActiveSession() {
         orchestrator.triggerEmergencyStop()
         OrionVisionStateHolder.purgeTemporaryScreenshots("Session terminated; temporary screenshots purged.")
         viewModelScope.launch(Dispatchers.IO) {
-            bridgeManager.resetProviderConversation(userPreferences.value.reasoningProviderId)
-            _toastBanner.value = "Bridge session terminated and temporary screenshots purged."
+            bridgeManager.resetProviderConversation(BridgeProviderType.OPENAI.id)
+            _toastBanner.value = "Session stopped, OpenAI thread pointer cleared, temporary frames purged."
         }
     }
 
@@ -358,7 +441,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     fun purgeTemporaryScreenshots() {
         OrionVisionStateHolder.purgeTemporaryScreenshots("Temporary screenshots purged manually.")
-        _toastBanner.value = "Temporary screenshot cache cleared."
+        _toastBanner.value = "Temporary screenshot buffer cleared."
     }
 
     fun analyzeImportedScreenshot(uri: Uri) {
@@ -368,13 +451,104 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun updateObservationPolicies(
-        captureMode: ObservationCaptureMode,
-        retentionPolicy: ScreenshotRetentionPolicy
+    fun saveOpenAiBridgeSettings(
+        modelId: String,
+        apiKeyInput: String,
+        enableStreaming: Boolean,
+        observationMode: ObservationCaptureMode,
+        retentionPolicy: ScreenshotRetentionPolicy,
+        colabUrl: String
     ) {
         viewModelScope.launch(Dispatchers.IO) {
+            val cleanModel = modelId.trim().ifBlank { BridgeProviderType.OPENAI.defaultModel }
+            prefsStore.setReasoningProvider(
+                providerId = BridgeProviderType.OPENAI.id,
+                modelId = cleanModel,
+                endpointUrl = BridgeProviderType.OPENAI.defaultEndpoint,
+                ownershipMode = ConversationOwnershipMode.PROVIDER_API_MANAGED,
+                enableStreaming = enableStreaming
+            )
+            prefsStore.setObservationPolicies(observationMode, retentionPolicy)
+            val currentPrefs = userPreferences.value
+            prefsStore.setSpikeConfiguration(
+                colabNotebookUrl = colabUrl.trim().ifBlank { currentPrefs.colabNotebookUrl },
+                driveRootPath = currentPrefs.spikeDriveRootPath,
+                maxRetries = currentPrefs.maxRetryLimit,
+                preserveWeightsLock = currentPrefs.preserveOriginalWeightsLock
+            )
+
+            if (apiKeyInput.isNotBlank()) {
+                val ok = credentialVault.saveApiKey(BridgeProviderType.OPENAI.id, apiKeyInput)
+                _configuredProviders.value = credentialVault.listConfiguredProviders()
+                bridgeManager.hydrateFromPreferences(
+                    providerType = BridgeProviderType.OPENAI,
+                    modelId = cleanModel,
+                    ownershipMode = ConversationOwnershipMode.PROVIDER_API_MANAGED,
+                    hasApiKey = ok,
+                    savedConversationId = currentPrefs.providerConversationId,
+                    savedLastResponseId = currentPrefs.lastProviderResponseId
+                )
+                _toastBanner.value = if (ok) {
+                    "OpenAI key encrypted in Android Keystore • Model: $cleanModel"
+                } else {
+                    "Settings saved, but Keystore encryption failed on this device."
+                }
+            } else {
+                _toastBanner.value = "OpenAI bridge settings saved ($cleanModel)."
+            }
+        }
+    }
+
+    fun clearOpenAiApiKey() {
+        credentialVault.clearApiKey(BridgeProviderType.OPENAI.id)
+        _configuredProviders.value = credentialVault.listConfiguredProviders()
+        val prefs = userPreferences.value
+        bridgeManager.hydrateFromPreferences(
+            providerType = BridgeProviderType.OPENAI,
+            modelId = prefs.reasoningModelId,
+            ownershipMode = ConversationOwnershipMode.PROVIDER_API_MANAGED,
+            hasApiKey = false,
+            savedConversationId = prefs.providerConversationId,
+            savedLastResponseId = prefs.lastProviderResponseId
+        )
+        _toastBanner.value = "Removed stored OpenAI API key from Android Keystore."
+    }
+
+    // Legacy compatibility helpers retained for existing screens/tests if referenced
+    fun handoffCurrentScreenToChatGptApp() {
+        _toastBanner.value = "ORION is configured in OpenAI API server-side history mode."
+    }
+
+    fun planMissionFromInput(customObjective: String? = null) {
+        launchLiveAiBridgeSession(customObjective)
+    }
+
+    fun planSpikeAutonomousMission() {
+        launchLiveAiBridgeSession("Continue developing my SPIKE LLM project in Google Colab without modifying original teacher weights.")
+    }
+
+    fun planColabVerificationMission() {
+        launchLiveAiBridgeSession("Open Google Colab, inspect notebook runtime state, run a harmless Python print('ORION_COLAB_VERIFY_OK') test cell, and verify output.")
+    }
+
+    fun authorizeAndStartMission() {
+        orchestrator.authorizeAndLaunchDraftMission(
+            bridgeConfig = buildCurrentBridgeConfig(),
+            maxRetries = userPreferences.value.maxRetryLimit
+        )
+    }
+
+    fun resumeMission(taskId: Long) {
+        orchestrator.resumePersistedMission(
+            taskId = taskId,
+            bridgeConfig = buildCurrentBridgeConfig(),
+            maxRetries = userPreferences.value.maxRetryLimit
+        )
+    }
+
+    fun updateObservationPolicies(captureMode: ObservationCaptureMode, retentionPolicy: ScreenshotRetentionPolicy) {
+        viewModelScope.launch(Dispatchers.IO) {
             prefsStore.setObservationPolicies(captureMode, retentionPolicy)
-            _toastBanner.value = "Observation: ${captureMode.label} • Retention: ${retentionPolicy.label}"
         }
     }
 
@@ -386,64 +560,21 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         ownershipMode: ConversationOwnershipMode,
         enableStreaming: Boolean
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            prefsStore.setReasoningProvider(
-                providerId = providerId,
-                modelId = modelId,
-                endpointUrl = endpointUrl,
-                ownershipMode = ownershipMode,
-                enableStreaming = enableStreaming
-            )
-            if (apiKeyInput.isNotBlank()) {
-                val ok = credentialVault.saveApiKey(providerId, apiKeyInput)
-                _configuredProviders.value = credentialVault.listConfiguredProviders()
-                val pType = BridgeProviderType.fromId(providerId)
-                bridgeManager.hydrateFromPreferences(
-                    providerType = pType,
-                    modelId = modelId,
-                    ownershipMode = ownershipMode,
-                    hasApiKey = ok,
-                    savedConversationId = userPreferences.value.providerConversationId,
-                    savedLastResponseId = userPreferences.value.lastProviderResponseId
-                )
-                _toastBanner.value = if (ok) {
-                    "Encrypted $providerId credentials saved in AndroidKeyStore."
-                } else {
-                    "Saved endpoint, but AndroidKeyStore encryption failed on this device."
-                }
-            } else {
-                _toastBanner.value = "Active AI provider updated to $providerId ($modelId)."
-            }
-        }
-    }
-
-    fun clearProviderApiKey(providerId: String) {
-        credentialVault.clearApiKey(providerId)
-        _configuredProviders.value = credentialVault.listConfiguredProviders()
-        val prefs = userPreferences.value
-        val pType = BridgeProviderType.fromId(prefs.reasoningProviderId)
-        val ownership = runCatching { ConversationOwnershipMode.valueOf(prefs.conversationOwnershipMode) }
-            .getOrDefault(ConversationOwnershipMode.PROVIDER_API_MANAGED)
-        bridgeManager.hydrateFromPreferences(
-            providerType = pType,
-            modelId = prefs.reasoningModelId,
-            ownershipMode = ownership,
-            hasApiKey = !credentialVault.getApiKey(pType.id).isNullOrBlank(),
-            savedConversationId = prefs.providerConversationId,
-            savedLastResponseId = prefs.lastProviderResponseId
+        saveOpenAiBridgeSettings(
+            modelId = modelId,
+            apiKeyInput = apiKeyInput,
+            enableStreaming = enableStreaming,
+            observationMode = ObservationCaptureMode.fromCode(userPreferences.value.observationCaptureMode),
+            retentionPolicy = ScreenshotRetentionPolicy.fromCode(userPreferences.value.screenshotRetentionPolicy),
+            colabUrl = userPreferences.value.colabNotebookUrl
         )
-        _toastBanner.value = "Removed stored API key for $providerId."
     }
 
-    fun saveSpikeSettings(
-        colabUrl: String,
-        driveRoot: String,
-        maxRetries: Int,
-        preserveWeightsLock: Boolean
-    ) {
+    fun clearProviderApiKey(providerId: String) = clearOpenAiApiKey()
+
+    fun saveSpikeSettings(colabUrl: String, driveRoot: String, maxRetries: Int, preserveWeightsLock: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             prefsStore.setSpikeConfiguration(colabUrl, driveRoot, maxRetries, preserveWeightsLock)
-            _toastBanner.value = "Colab & SPIKE safety configuration saved."
         }
     }
 
@@ -456,11 +587,10 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                     title = title.trim(),
                     content = content.trim(),
                     linkedModelId = userPreferences.value.reasoningModelId,
-                    linkedProviderId = userPreferences.value.reasoningProviderId,
+                    linkedProviderId = BridgeProviderType.OPENAI.id,
                     isPinned = true
                 )
             )
-            _toastBanner.value = "Saved operational guardrail."
         }
     }
 
@@ -472,16 +602,15 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun buildCurrentBridgeConfig(): BridgeProviderConfig {
         val prefs = userPreferences.value
-        val type = BridgeProviderType.fromId(prefs.reasoningProviderId)
-        val ownership = runCatching {
-            ConversationOwnershipMode.valueOf(prefs.conversationOwnershipMode)
-        }.getOrDefault(ConversationOwnershipMode.PROVIDER_API_MANAGED)
+        val model = prefs.reasoningModelId
+            .takeIf { it.startsWith("gpt-") || it.startsWith("o") }
+            ?: BridgeProviderType.OPENAI.defaultModel
         return BridgeProviderConfig(
-            providerType = type,
-            modelId = prefs.reasoningModelId.ifBlank { type.defaultModel },
-            endpointUrl = prefs.reasoningEndpointUrl.ifBlank { type.defaultEndpoint },
-            apiKey = credentialVault.getApiKey(type.id),
-            ownershipMode = ownership,
+            providerType = BridgeProviderType.OPENAI,
+            modelId = model,
+            endpointUrl = BridgeProviderType.OPENAI.defaultEndpoint,
+            apiKey = credentialVault.getApiKey(BridgeProviderType.OPENAI.id),
+            ownershipMode = ConversationOwnershipMode.PROVIDER_API_MANAGED,
             enableStreaming = prefs.enableStreamingResponses
         )
     }
@@ -494,7 +623,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             modelId = b.modelId,
             endpointUrl = b.endpointUrl,
             apiKey = b.apiKey,
-            isLocalModel = b.providerType.isLocalModel
+            isLocalModel = false
         )
     }
 
