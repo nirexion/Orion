@@ -28,30 +28,42 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Set up JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21 (Temurin — Required for AGP 9 / Gradle 9 / Android 16 Robolectric)
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
-          java-version: "17"
+          java-version: "21"
 
-      - name: Set up Modern Android SDK (No Legacy 'tools' Package)
+      - name: Set up Modern Android SDK (API 36 & 36.1, No Legacy 'tools' Package)
         run: |
-          export ANDROID_SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
-          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "$ANDROID_SDK_ROOT" -name sdkmanager -type f | head -n 1)
+            SDKMANAGER=$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
           fi
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "platform-tools" "cmdline-tools;latest"
-          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" || true
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
+
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "Error: sdkmanager not found under $SDK_DIR"
+            exit 1
+          fi
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" --install \
+            "platform-tools" \
+            "cmdline-tools;latest" \
+            "build-tools;36.0.0" \
+            "platforms;android-36"
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-36.1" || true
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
 
       - name: Configure Gradle Cache
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Make Gradle Wrapper Executable
         run: chmod +x gradlew
@@ -76,10 +88,11 @@ jobs:
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          rm -f my-upload-key.jks
           if [ -n "$UPLOAD_KEYSTORE_BASE64" ]; then
             echo "$UPLOAD_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-            echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> $GITHUB_ENV
+            echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> "$GITHUB_ENV"
           else
             echo "No UPLOAD_KEYSTORE_BASE64 secret configured; generating installable CI release signing key..."
             keytool -genkeypair -v \
@@ -91,10 +104,10 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Project Orion AI Agent,OU=Mobile OS,O=Nirexion,C=US"
-            echo "STORE_PASSWORD=orionrelease123" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=orionrelease123" >> $GITHUB_ENV
+            echo "STORE_PASSWORD=orionrelease123" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=orionrelease123" >> "$GITHUB_ENV"
           fi
-          echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> $GITHUB_ENV
+          echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
 
       - name: Run JVM Unit & Robolectric Tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
@@ -109,7 +122,7 @@ jobs:
 
       - name: Upload Orion Debug APK Artifact
         if: ${{ github.event.inputs.build_profile != 'release-only' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: orion-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
@@ -118,7 +131,7 @@ jobs:
 
       - name: Upload Orion Signed Release APK Artifact
         if: ${{ github.event.inputs.build_profile != 'debug-only' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: orion-release-apk
           path: app/build/outputs/apk/release/app-release.apk
@@ -127,8 +140,8 @@ jobs:
 
       - name: Publish APK Build Summary
         run: |
-          echo "## Project ORION — Android APK Build Summary" >> $GITHUB_STEP_SUMMARY
-          echo "- **Package Name:** \`com.nirexion.orion\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **Minimum SDK:** API 26 (Android 8.0) | **Target SDK:** API 36" >> $GITHUB_STEP_SUMMARY
-          echo "- **Chat History Policy:** AI Provider History Only (Zero Local DB Chat Storage)" >> $GITHUB_STEP_SUMMARY
-          echo "- **Download Artifacts:** Scroll to the bottom of this workflow run to download \`orion-debug-apk\` and \`orion-release-apk\`." >> $GITHUB_STEP_SUMMARY
+          echo "## Project ORION — Android APK Build Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Package Name:** \`com.nirexion.orion\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Minimum SDK:** API 26 (Android 8.0) | **Target SDK:** API 36 (36.1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Chat History Policy:** AI Provider History Only (Zero Local DB Chat Storage)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Download Artifacts:** Scroll to the bottom of this workflow run to download \`orion-debug-apk\` and \`orion-release-apk\`." >> "$GITHUB_STEP_SUMMARY"
