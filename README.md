@@ -39,8 +39,8 @@ Core execution loop:
 
 ### GitHub Actions CI/CD (`.github/workflows/android-build.yml`)
 - Runs automatically on `push`, `pull_request`, and manual `workflow_dispatch`.
-- Uses Node 24-native actions (`actions/checkout@v5`, `actions/setup-java@v5` with JDK 21, `gradle/actions/setup-gradle@v5`, `actions/upload-artifact@v6`) and modern `sdkmanager` (API 36 & 36.1).
-- Produces downloadable **`orion-debug-apk`** and **`orion-release-apk`** artifacts on every run.
+- Uses Node 24-native actions (`actions/checkout@v5`, `actions/setup-java@v5` with JDK 21, `gradle/actions/setup-gradle@v5`, `actions/upload-artifact@v7` with `archive: false`) and modern `sdkmanager` (API 36 & 36.1).
+- Outputs direct, unzipped **`Orion-debug.apk`** and **`Orion-release.apk`** files (no `.zip` wrapper) in both the **Actions Artifacts** list and the repository **Releases (`latest`)** page.
 
 ### Local Gradle Build
 ```bash

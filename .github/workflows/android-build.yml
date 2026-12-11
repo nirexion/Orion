@@ -19,7 +19,7 @@ on:
         default: "both"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-orion-apks:
@@ -120,28 +120,70 @@ jobs:
         if: ${{ github.event.inputs.build_profile != 'debug-only' }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Upload Orion Debug APK Artifact
+      - name: Prepare Direct Installable Raw APK Files
+        run: |
+          mkdir -p dist
+          if [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
+            cp "app/build/outputs/apk/debug/app-debug.apk" "dist/Orion-debug.apk"
+          fi
+          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            cp "app/build/outputs/apk/release/app-release.apk" "dist/Orion-release.apk"
+          fi
+          ls -lh dist/*.apk
+
+      - name: Upload Raw Orion Debug APK (Unzipped .apk)
         if: ${{ github.event.inputs.build_profile != 'release-only' }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: orion-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Orion-debug.apk
+          path: dist/Orion-debug.apk
+          archive: false
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Orion Signed Release APK Artifact
+      - name: Upload Raw Orion Signed Release APK (Unzipped .apk)
         if: ${{ github.event.inputs.build_profile != 'debug-only' }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: orion-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: Orion-release.apk
+          path: dist/Orion-release.apk
+          archive: false
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Direct Downloadable APKs to GitHub Releases
+        if: ${{ github.event_name != 'pull_request' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          APK_FILES=(dist/*.apk)
+          if [ ${#APK_FILES[@]} -eq 0 ]; then
+            echo "No APK files found in dist/"
+            exit 1
+          fi
+
+          RELEASE_NOTES="Direct installable Android APKs for ORION (\`com.nirexion.orion\`) built from commit \`${GITHUB_SHA}\` (no .zip wrapper)."
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "${APK_FILES[@]}" --clobber
+            gh release edit latest \
+              --target "$GITHUB_SHA" \
+              --title "ORION Android APK (Latest)" \
+              --notes "$RELEASE_NOTES"
+          else
+            gh release create latest "${APK_FILES[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "ORION Android APK (Latest)" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+          fi
 
       - name: Publish APK Build Summary
         run: |
           echo "## Project ORION — Android APK Build Summary" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Package Name:** \`com.nirexion.orion\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Minimum SDK:** API 26 (Android 8.0) | **Target SDK:** API 36 (36.1)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Chat History Policy:** AI Provider History Only (Zero Local DB Chat Storage)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Download Artifacts:** Scroll to the bottom of this workflow run to download \`orion-debug-apk\` and \`orion-release-apk\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Direct Raw APK Artifacts (No .zip):** Download \`Orion-debug.apk\` and \`Orion-release.apk\` directly from the Artifacts section below." >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Direct GitHub Release Download:** [Releases → latest](https://github.com/${GITHUB_REPOSITORY}/releases/tag/latest)" >> "$GITHUB_STEP_SUMMARY"
