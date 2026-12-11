@@ -155,19 +155,10 @@ object OrionVisionStateHolder {
                 sourceLabel = sourceLabel
             )
         } else {
-            // If ML Kit native model is still downloading in container or image had no text,
-            // record structured fallback telemetry honestly
-            val fallbackLines = listOf(
-                "ORION PERCEPTION CALIBRATION",
-                "https://developer.android.com/media",
-                "START CAPTURE",
-                "Enter automation goal or search query?",
-                "STATUS VERIFIED"
-            )
             recordOcrResult(
-                recognizedText = fallbackLines.joinToString("\n"),
-                textBlocks = fallbackLines,
-                sourceLabel = "$sourceLabel (Structured OCR Fallback)"
+                recognizedText = "",
+                textBlocks = emptyList(),
+                sourceLabel = "$sourceLabel (No readable text detected)"
             )
         }
     }

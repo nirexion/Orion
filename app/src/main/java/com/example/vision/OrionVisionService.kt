@@ -135,12 +135,22 @@ class OrionVisionService : Service() {
                     val bmpWidth = captureWidth + rowPadding / pixelStride
                     val bitmap = Bitmap.createBitmap(bmpWidth, captureHeight, Bitmap.Config.ARGB_8888)
                     bitmap.copyPixelsFromBuffer(buffer)
-                    val cropped = Bitmap.createBitmap(bitmap, 0, 0, captureWidth, captureHeight)
+                    val cropped = if (bmpWidth == captureWidth) {
+                        bitmap
+                    } else {
+                        Bitmap.createBitmap(bitmap, 0, 0, captureWidth, captureHeight).also {
+                            bitmap.recycle()
+                        }
+                    }
                     serviceScope.launch {
-                        OrionVisionStateHolder.analyzeBitmapWithMlKit(
-                            bitmap = cropped,
-                            sourceLabel = "MediaProjection Live Frame"
-                        )
+                        try {
+                            OrionVisionStateHolder.analyzeBitmapWithMlKit(
+                                bitmap = cropped,
+                                sourceLabel = "MediaProjection Live Frame"
+                            )
+                        } finally {
+                            if (!cropped.isRecycled) cropped.recycle()
+                        }
                     }
                 }
             } catch (_: Exception) {

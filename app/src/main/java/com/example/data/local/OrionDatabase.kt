@@ -175,13 +175,13 @@ abstract class OrionDatabase : RoomDatabase() {
 
             val now = System.currentTimeMillis()
 
-            // Seed Model-Linked Operating Directives (Gemini, Claude, ChatGPT)
+            // Seed ORION Safety & Architecture Directives (zero fabricated execution logs or tasks)
             dao.insertMemoryFact(
                 MemoryFactEntity(
-                    category = "MODEL_LINKED",
-                    title = "AI-Provider-Only Chat History Policy",
-                    content = "Conversation history is stored strictly in connected AI model sessions (Gemini, Claude, ChatGPT) with zero local database chat persistence.",
-                    linkedModelId = "gemini-4-hydrogen",
+                    category = "WORKFLOW",
+                    title = "Never Overwrite Original Weights or Checkpoints",
+                    content = "SPIKE missions must always preserve teacher weights and create new timestamped checkpoint folders.",
+                    linkedModelId = "gemini-2.5-flash",
                     linkedProviderId = "GEMINI",
                     isPinned = true,
                     createdAt = now - 3600_000L
@@ -189,109 +189,13 @@ abstract class OrionDatabase : RoomDatabase() {
             )
             dao.insertMemoryFact(
                 MemoryFactEntity(
-                    category = "WORKFLOW",
-                    title = "Overlay Mobile OS Operator Deck",
-                    content = "Floating overlay provides direct hardware toggles (Torch, Volume, Wi-Fi/BT), app launchers, clipboard AI command runner, and model switching over Gemini, Claude, and ChatGPT.",
-                    linkedModelId = "claude-3-5-sonnet-latest",
-                    linkedProviderId = "ANTHROPIC",
-                    isPinned = true,
-                    createdAt = now - 2400_000L
-                )
-            )
-            dao.insertMemoryFact(
-                MemoryFactEntity(
                     category = "PREFERENCE",
-                    title = "Multi-Model Mobile OS Bridge",
-                    content = "Allow Gemini, Claude, and ChatGPT to execute all 20 Android OS actions via natural language or the overlay operator deck.",
-                    linkedModelId = "gpt-4o",
-                    linkedProviderId = "OPENAI",
-                    isPinned = false,
-                    createdAt = now - 1200_000L
-                )
-            )
-
-            // Seed Initial Verified Agent Task Trace
-            val taskId = dao.insertAgentTask(
-                AgentTaskEntity(
-                    goal = "Inspect system connectivity and prepare Android developer documentation search",
-                    profile = "PRO",
-                    modelId = "gemini-4-hydrogen",
-                    status = "COMPLETED",
-                    currentStepIndex = 3,
-                    totalSteps = 3,
-                    retryCount = 0,
-                    checkpointNote = "Checkpoint 3/3 verified via package & intent resolver.",
-                    finalReport = "PRO Profile Execution Report: All 3 structured steps verified in 420ms with zero retries and deterministic intent evidence.",
-                    createdAt = now - 900_000L,
-                    updatedAt = now - 890_000L
-                )
-            )
-            dao.insertAgentStep(
-                AgentStepEntity(
-                    taskId = taskId,
-                    stepOrder = 1,
-                    title = "Evaluate Device & Network State",
-                    actionType = "INSPECT_DEVICE_CONTEXT",
-                    targetPackageOrUri = "android.net.ConnectivityManager",
-                    payloadJson = """{"check":"network_capabilities","require_active":true}""",
-                    safetyLevel = "SAFE_AUTO",
-                    verificationRule = "Confirm active network interface or local loopback readiness",
-                    status = "VERIFIED",
-                    executionResult = "Network interface validated",
-                    supportingEvidence = "Evidence[IntentResolver]: Active transport verified; zero permission violations.",
-                    durationMs = 110L
-                )
-            )
-            dao.insertAgentStep(
-                AgentStepEntity(
-                    taskId = taskId,
-                    stepOrder = 2,
-                    title = "Prepare Structured Documentation Query",
-                    actionType = "CLIPBOARD_COPY",
-                    targetPackageOrUri = "clipboard://orion/query",
-                    payloadJson = """{"label":"Orion Query","text":"Android MediaProjection & WindowManager Architecture"}""",
-                    safetyLevel = "SAFE_AUTO",
-                    verificationRule = "Verify primary clip description matches payload label",
-                    status = "VERIFIED",
-                    executionResult = "Copied structured query to Android Clipboard",
-                    supportingEvidence = "Evidence[ClipboardManager]: Clip length=51 chars verified.",
-                    durationMs = 140L
-                )
-            )
-            dao.insertAgentStep(
-                AgentStepEntity(
-                    taskId = taskId,
-                    stepOrder = 3,
-                    title = "Verify Browser Intent Resolution",
-                    actionType = "VERIFY_INTENT_TARGET",
-                    targetPackageOrUri = "https://developer.android.com",
-                    payloadJson = """{"action":"android.intent.action.VIEW","uri":"https://developer.android.com"}""",
-                    safetyLevel = "SAFE_AUTO",
-                    verificationRule = "Confirm Activity handler exists in PackageManager",
-                    status = "VERIFIED",
-                    executionResult = "Activity target resolved cleanly",
-                    supportingEvidence = "Evidence[PackageManager]: Handler verified for https scheme.",
-                    durationMs = 170L
-                )
-            )
-            dao.insertAuditLog(
-                AuditLogEntity(
-                    taskId = taskId,
-                    stepOrder = 1,
-                    componentName = "1. Intent Understanding",
-                    eventType = "INTENT_PARSED",
-                    summary = "Parsed user goal into domain=SYSTEM_RESEARCH with confidence=0.98",
-                    evidencePayload = """{"domain":"SYSTEM_RESEARCH","profile":"PRO"}"""
-                )
-            )
-            dao.insertAuditLog(
-                AuditLogEntity(
-                    taskId = taskId,
-                    stepOrder = 3,
-                    componentName = "9. Verification Engine",
-                    eventType = "CHECKPOINT_VERIFIED",
-                    summary = "All 3 steps passed post-condition verification with zero loop anomalies.",
-                    evidencePayload = """{"verifiedSteps":3,"retries":0,"loopDetected":false}"""
+                    title = "Mandatory Approval on Auth, CAPTCHA & Drive Mount",
+                    content = "Pause execution and require explicit human approval before OAuth, Google Drive mount, MFA/CAPTCHA, or destructive edits.",
+                    linkedModelId = "gemini-2.5-flash",
+                    linkedProviderId = "GEMINI",
+                    isPinned = true,
+                    createdAt = now - 1800_000L
                 )
             )
         }

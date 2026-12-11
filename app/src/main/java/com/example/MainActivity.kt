@@ -6,8 +6,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ui.OrionViewModel
-import com.example.ui.screens.OrionRootWorkspace
+import com.example.orion.ui.OrionAgentViewModel
+import com.example.orion.ui.screens.OrionAgentAppRoot
 import com.example.ui.theme.OrionTheme
 
 class MainActivity : ComponentActivity() {
@@ -19,8 +19,8 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             OrionTheme {
-                val orionViewModel: OrionViewModel = viewModel()
-                OrionRootWorkspace(viewModel = orionViewModel)
+                val agentViewModel: OrionAgentViewModel = viewModel()
+                OrionAgentAppRoot(viewModel = agentViewModel)
             }
         }
     }

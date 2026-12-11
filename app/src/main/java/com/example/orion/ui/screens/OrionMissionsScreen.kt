@@ -1,0 +1,492 @@
+package com.example.orion.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.orion.core.ActionRiskLevel
+import com.example.orion.spike.SpikeAutonomousWorkflow
+import com.example.orion.spike.WorkspaceNodeStatus
+import com.example.orion.ui.OrionAgentViewModel
+import com.example.ui.components.OrionGlassPanel
+import com.example.ui.components.OrionStatusBadge
+import com.example.ui.theme.OrionBackground
+import com.example.ui.theme.OrionElectricBlue
+import com.example.ui.theme.OrionElevatedSurface
+import com.example.ui.theme.OrionGlassBorder
+import com.example.ui.theme.OrionPrimaryCyan
+import com.example.ui.theme.OrionSecondaryBackground
+import com.example.ui.theme.OrionSecondaryViolet
+import com.example.ui.theme.OrionStatusError
+import com.example.ui.theme.OrionStatusVerified
+import com.example.ui.theme.OrionStatusWarning
+import com.example.ui.theme.OrionTextMuted
+import com.example.ui.theme.OrionTextPrimary
+import com.example.ui.theme.OrionTextSecondary
+
+/**
+ * Tab 2 — Missions (Autonomous Task Planning & Dedicated SPIKE LLM Workflow)
+ */
+@Composable
+fun OrionMissionsScreen(
+    viewModel: OrionAgentViewModel,
+    modifier: Modifier = Modifier
+) {
+    val missionInput by viewModel.missionInputText.collectAsStateWithLifecycle()
+    val cmd by viewModel.commandCenterState.collectAsStateWithLifecycle()
+    val spike by viewModel.spikeWorkspace.collectAsStateWithLifecycle()
+    val persistedMissions by viewModel.persistedMissions.collectAsStateWithLifecycle()
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(OrionBackground)
+            .padding(horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp)
+    ) {
+        // Header
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp)
+            ) {
+                Text(
+                    text = "Autonomous Missions",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = OrionTextPrimary
+                )
+                Text(
+                    text = "Describe an objective. ORION plans verifiable Android actions and asks your authorization before running.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OrionTextSecondary
+                )
+            }
+        }
+
+        // 1. NATURAL-LANGUAGE MISSION INPUT
+        item {
+            OrionGlassPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp),
+                cornerRadius = 20.dp
+            ) {
+                OutlinedTextField(
+                    value = missionInput,
+                    onValueChange = { viewModel.updateMissionInput(it) },
+                    label = { Text("Mission Objective") },
+                    placeholder = {
+                        Text("Open my Google Colab notebook, connect Google Drive, locate my SPIKE project, inspect the workspace, and continue LLM training.")
+                    },
+                    minLines = 3,
+                    maxLines = 5,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = OrionPrimaryCyan,
+                        unfocusedBorderColor = OrionGlassBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mission_objective_input")
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Button(
+                    onClick = { viewModel.planMissionFromInput() },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = OrionElectricBlue,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("generate_mission_plan_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.RocketLaunch,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Generate Execution Plan")
+                }
+            }
+        }
+
+        // 2. GENERATED EXECUTION PLAN PREVIEW (Authorization Gate)
+        if (cmd.draftPlannedSteps.isNotEmpty()) {
+            item {
+                OrionGlassPanel(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 840.dp),
+                    isHighlighted = true,
+                    cornerRadius = 20.dp
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "PLANNED ACTIONS (${cmd.draftPlannedSteps.size} STEPS)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = OrionPrimaryCyan
+                        )
+                        OrionStatusBadge(
+                            text = "REVIEW PLAN",
+                            color = OrionStatusWarning
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = cmd.aiReasoningSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OrionTextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    cmd.draftPlannedSteps.forEach { step ->
+                        val isSensitive = step.riskLevel != ActionRiskLevel.SAFE_AUTO
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = OrionElevatedSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSensitive) OrionStatusWarning.copy(alpha = 0.55f) else OrionGlassBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${step.stepOrder}. ${step.title}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = OrionTextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OrionStatusBadge(
+                                        text = if (isSensitive) "APPROVAL" else "AUTO",
+                                        color = if (isSensitive) OrionStatusWarning else OrionStatusVerified
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "${step.actionType.code} • ${step.rationale}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OrionTextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Button(
+                        onClick = { viewModel.authorizeAndStartMission() },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OrionStatusVerified,
+                            contentColor = Color(0xFF031710)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("authorize_and_run_mission_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Authorize & Begin Autonomous Execution")
+                    }
+                }
+            }
+        }
+
+        // 3. DEDICATED MISSION: SPIKE LLM DEVELOPMENT AND TRAINING
+        item {
+            OrionGlassPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp),
+                cornerRadius = 20.dp
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Memory,
+                            contentDescription = null,
+                            tint = OrionSecondaryViolet,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = SpikeAutonomousWorkflow.MISSION_TITLE,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = OrionTextPrimary
+                            )
+                            Text(
+                                text = "Colab GPU • Google Drive • Qwen Teacher → SPIKE Student",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OrionTextSecondary
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Hardware & Protection Badges
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OrionStatusBadge(
+                        text = "GPU: ${spike.gpuHardwareLabel}",
+                        color = OrionPrimaryCyan
+                    )
+                    OrionStatusBadge(
+                        text = "Weights Lock: ON",
+                        color = OrionStatusVerified
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Drive Workspace: ${spike.driveRootPath}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = OrionTextSecondary
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Expected SPIKE Directory Tree Inspector
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = OrionBackground,
+                    border = BorderStroke(1.dp, OrionGlassBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        spike.directories.forEach { dir ->
+                            val statusColor = when (dir.status) {
+                                WorkspaceNodeStatus.VERIFIED,
+                                WorkspaceNodeStatus.CREATED_SAFE -> OrionStatusVerified
+                                WorkspaceNodeStatus.MISSING -> OrionStatusError
+                                WorkspaceNodeStatus.UNCHECKED -> OrionTextMuted
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (dir.protectFromOverwrite) Icons.Default.Lock else Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = if (dir.protectFromOverwrite) OrionStatusWarning else OrionPrimaryCyan,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = dir.relativePath,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = OrionTextPrimary
+                                    )
+                                }
+                                Text(
+                                    text = dir.status.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val diagnosis = spike.lastDiagnosis
+                if (diagnosis != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = OrionStatusError.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, OrionStatusError.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "Last Diagnosed Error: ${diagnosis.category}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = OrionStatusError
+                            )
+                            Text(
+                                text = diagnosis.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OrionTextSecondary
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Button(
+                    onClick = { viewModel.planSpikeAutonomousMission() },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = OrionSecondaryViolet,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("plan_spike_workflow_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Security,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Plan SPIKE Autonomous Mission")
+                }
+            }
+        }
+
+        // 4. PERSISTENT MISSION QUEUE & CHECKPOINT RESUME
+        item {
+            Text(
+                text = "PERSISTENT MISSION QUEUE (${persistedMissions.size})",
+                style = MaterialTheme.typography.labelLarge,
+                color = OrionTextSecondary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp)
+                    .padding(top = 6.dp)
+            )
+        }
+
+        items(persistedMissions, key = { it.id }) { mission ->
+            val canResume = mission.status != "COMPLETED" && mission.status != "EXECUTING"
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = OrionSecondaryBackground,
+                border = BorderStroke(1.dp, OrionGlassBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = mission.goal,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = OrionTextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OrionStatusBadge(
+                            text = mission.status,
+                            color = when (mission.status) {
+                                "COMPLETED" -> OrionStatusVerified
+                                "PAUSED" -> OrionStatusWarning
+                                "CANCELLED", "FAILED" -> OrionStatusError
+                                else -> OrionPrimaryCyan
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Checkpoint: ${mission.currentStepIndex}/${mission.totalSteps} verified • ${mission.checkpointNote}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OrionTextSecondary
+                    )
+                    if (canResume) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { viewModel.resumeMission(mission.id) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, OrionPrimaryCyan),
+                            modifier = Modifier.testTag("resume_mission_${mission.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = OrionPrimaryCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Resume From Checkpoint", color = OrionPrimaryCyan)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

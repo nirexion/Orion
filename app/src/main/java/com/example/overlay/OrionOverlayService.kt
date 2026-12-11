@@ -9,7 +9,6 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.text.TextUtils
@@ -22,9 +21,7 @@ import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import com.example.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,13 +32,14 @@ import kotlin.math.abs
 data class OverlayBridgeState(
     val isRunning: Boolean = false,
     val isExpanded: Boolean = false,
-    val selectedModelId: String = "gemini-4-hydrogen",
-    val selectedModelDisplay: String = "Gemini 4 Hydrogen",
+    val selectedModelId: String = "gemini-2.5-flash",
+    val selectedModelDisplay: String = "Gemini 2.5 Flash",
     val activeProviderId: String = "GEMINI",
-    val activeProfile: String = "PRO",
+    val activeProfile: String = "AUTONOMOUS",
     val chatHistoryPolicyLabel: String = "AI Provider History Only (Zero Local DB Chat)",
-    val taskStatusText: String = "AI ↔ Android & MCP Bridge Ready",
-    val lastMiniChatReply: String = "Copy any AI response/code/MCP tool call from Gemini, Claude, or ChatGPT, or code directly in GitHub/Browser."
+    val taskStatusText: String = "ORION Standby • Ready for Mission",
+    val lastMiniChatReply: String = "Tap Pause, Approve, or Emergency Stop anytime while ORION operates another app.",
+    val hasPendingApproval: Boolean = false
 )
 
 object OrionOverlayBus {
@@ -58,6 +56,8 @@ object OrionOverlayBus {
     var onPauseResumeRequested: (() -> Unit)? = null
     var onCancelTaskRequested: (() -> Unit)? = null
     var onVoiceToggleRequested: (() -> Unit)? = null
+    var onApprovePendingRequested: (() -> Unit)? = null
+    var onRefreshObservationRequested: (() -> Unit)? = null
 
     fun updateState(transform: (OverlayBridgeState) -> OverlayBridgeState) {
         _state.value = transform(_state.value)
@@ -65,9 +65,9 @@ object OrionOverlayBus {
 }
 
 /**
- * Movable Floating Orion AI ↔ Android, GitHub Coding & MCP Execution Bridge using WindowManager.
- * - No static preset option menus: provides a live free-form execution bridge between AI models
- *   (Gemini, Claude, ChatGPT), MCP Servers, Direct GitHub App / Browser Coding, and Android OS execution.
+ * Movable Floating ORION Autonomous Control & Emergency-Stop Overlay (WindowManager).
+ * Lets the user monitor active mission progress, approve pending gates, pause/resume,
+ * launch a quick mission, or trigger an immediate Emergency Stop while Colab/Drive is open.
  */
 class OrionOverlayService : Service() {
 
@@ -79,9 +79,9 @@ class OrionOverlayService : Service() {
     private var pulseAnimator: ValueAnimator? = null
 
     private var modelBadgeView: TextView? = null
-    private var historyPolicyBadgeView: TextView? = null
     private var taskProgressView: TextView? = null
-    private var miniReplyView: TextView? = null
+    private var statusDetailView: TextView? = null
+    private var approveButtonView: Button? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -97,7 +97,7 @@ class OrionOverlayService : Service() {
             }
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+        if (!Settings.canDrawOverlays(this)) {
             OrionOverlayBus.updateState { it.copy(isRunning = false) }
             stopSelf()
             return START_NOT_STICKY
@@ -116,39 +116,32 @@ class OrionOverlayService : Service() {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
 
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = dp(12)
-            y = dp(110)
+            y = dp(120)
         }
         layoutParams = params
 
         val container = FrameLayout(this)
 
-        // 1. Collapsed Floating Orion Bridge Orb (64dp)
+        // 1. Collapsed Draggable ORION Core Orb (60dp)
         val orbFrame = FrameLayout(this).apply {
-            val sizePx = dp(64)
+            val sizePx = dp(60)
             layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
-                    Color.parseColor("#FF77D7FF"),
-                    Color.parseColor("#FF7777FF"),
-                    Color.parseColor("#FF080D18")
+                    Color.parseColor("#FF5B9BFF"),
+                    Color.parseColor("#FF3A6BFF"),
+                    Color.parseColor("#FF0A1022")
                 )
             ).apply {
                 shape = GradientDrawable.OVAL
@@ -158,8 +151,8 @@ class OrionOverlayService : Service() {
         }
 
         val orbLabel = TextView(this).apply {
-            text = "ORION\nBRIDGE"
-            setTextColor(Color.parseColor("#FFF3F7FF"))
+            text = "ORION\nAGENT"
+            setTextColor(Color.parseColor("#FFF5F8FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -172,7 +165,7 @@ class OrionOverlayService : Service() {
             )
         )
 
-        pulseAnimator = ValueAnimator.ofFloat(0.95f, 1.06f).apply {
+        pulseAnimator = ValueAnimator.ofFloat(0.95f, 1.05f).apply {
             duration = 1600L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
@@ -224,7 +217,7 @@ class OrionOverlayService : Service() {
         }
         collapsedOrbView = orbFrame
 
-        // 2. Expanded Local Android Device Workflow & GitHub/Browser Coding Bridge Card
+        // 2. Expanded ORION Autonomous Control Card
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -232,14 +225,14 @@ class OrionOverlayService : Service() {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(
-                    Color.parseColor("#F5080D18"),
-                    Color.parseColor("#F5101A2B")
+                    Color.parseColor("#F5070B14"),
+                    Color.parseColor("#F5101829")
                 )
             ).apply {
                 cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#6677D7FF"))
+                setStroke(dp(1), Color.parseColor("#665B9BFF"))
             }
-            layoutParams = FrameLayout.LayoutParams(dp(340), FrameLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = FrameLayout.LayoutParams(dp(320), FrameLayout.LayoutParams.WRAP_CONTENT)
         }
 
         val headerRow = LinearLayout(this).apply {
@@ -247,13 +240,13 @@ class OrionOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val titleView = TextView(this).apply {
-            text = "ORION AI ↔ LOCAL ANDROID WORKFLOW BRIDGE"
-            setTextColor(Color.parseColor("#FF77D7FF"))
+            text = "ORION AUTONOMOUS CONTROL"
+            setTextColor(Color.parseColor("#FF5B9BFF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val collapseBtn = createActionChip("Minimize", "#FF93A4BD") {
+        val collapseBtn = createActionChip("Minimize", "#FF8C9AB5") {
             setExpandedMode(false)
         }
         headerRow.addView(titleView)
@@ -262,200 +255,106 @@ class OrionOverlayService : Service() {
 
         val currentState = OrionOverlayBus.state.value
         val modelBadge = TextView(this).apply {
-            text = "AI Presence: ${currentState.selectedModelDisplay} (${currentState.activeProviderId}) • ${currentState.activeProfile}"
-            setTextColor(Color.parseColor("#FFF3F7FF"))
+            text = "Provider: ${currentState.selectedModelDisplay} (${currentState.activeProviderId})"
+            setTextColor(Color.parseColor("#FFF5F8FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            setPadding(0, dp(4), 0, dp(2))
+            setPadding(0, dp(4), 0, dp(4))
         }
         modelBadgeView = modelBadge
         card.addView(modelBadge)
 
-        val historyPolicyBadge = TextView(this).apply {
-            text = "${currentState.chatHistoryPolicyLabel} • Local Android Runtime"
-            setTextColor(Color.parseColor("#FF38E8B0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-            setPadding(0, 0, 0, dp(6))
-        }
-        historyPolicyBadgeView = historyPolicyBadge
-        card.addView(historyPolicyBadge)
-
-        val scrollContainer = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(300)
-            )
-        }
-        val deckContent = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-
-        // Section 1: AI Provider & GitHub App Bridge Handoff
-        deckContent.addView(createSectionHeader("1. AI PRESENCE & GITHUB APP LIVE BRIDGE"))
-        deckContent.addView(
-            createHorizontalChipRow(
-                listOf(
-                    Triple("ChatGPT App", "#FF38E8B0") {
-                        setExpandedMode(false)
-                        OrionOverlayBus.onLaunchOfficialAiAppRequested?.invoke("OPENAI")
-                    },
-                    Triple("Gemini App", "#FF77D7FF") {
-                        setExpandedMode(false)
-                        OrionOverlayBus.onLaunchOfficialAiAppRequested?.invoke("GEMINI")
-                    },
-                    Triple("Claude App", "#FF7777FF") {
-                        setExpandedMode(false)
-                        OrionOverlayBus.onLaunchOfficialAiAppRequested?.invoke("ANTHROPIC")
-                    },
-                    Triple("GitHub App", "#FFFFC857") {
-                        setExpandedMode(false)
-                        OrionOverlayBus.onLaunchOfficialAiAppRequested?.invoke("GITHUB")
-                    }
-                )
-            )
-        )
-
-        // Section 2: Instant Clipboard AI Output / Code Local Workflow Runner
-        deckContent.addView(createSectionHeader("2. RUN COPIED AI OUTPUT ON LOCAL ANDROID DEVICE"))
-        val clipboardBtn = createActionChip(
-            "▶ Execute Copied AI Output / Code on Local Device",
-            "#FFFFC857"
-        ) {
-            OrionOverlayBus.onRunClipboardCommandRequested?.invoke()
-            refreshDynamicLabels()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(6)
-            }
-        }
-        deckContent.addView(clipboardBtn)
-
-        // Section 3: Direct GitHub Repo & Browser Coding Injector inside the Overlay
-        deckContent.addView(createSectionHeader("3. DIRECT GITHUB & BROWSER CODING BRIDGE"))
-        val repoPathInput = EditText(this).apply {
-            setText("google/artemis:README.md")
-            hint = "owner/repo:path/to/file.kt or https://github.dev/..."
-            setHintTextColor(Color.parseColor("#FF5E718D"))
-            setTextColor(Color.parseColor("#FFF3F7FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#FF152238"))
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), Color.parseColor("#33A0CDFF"))
-            }
-        }
-        deckContent.addView(repoPathInput)
-
-        deckContent.addView(
-            createHorizontalChipRow(
-                listOf(
-                    Triple("Code in GitHub App", "#FFFFC857") {
-                        val target = repoPathInput.text?.toString()?.trim().orEmpty()
-                        setExpandedMode(false)
-                        OrionOverlayBus.onOpenGitHubCodingRequested?.invoke(target)
-                    },
-                    Triple("Code in Browser IDE (github.dev)", "#FF77D7FF") {
-                        val target = repoPathInput.text?.toString()?.trim()?.substringBefore(":").orEmpty()
-                        setExpandedMode(false)
-                        OrionOverlayBus.onOpenBrowserIdeRequested?.invoke(target)
-                    }
-                )
-            )
-        )
-
-        // Section 4: Live Execution Bridge Telemetry & Output Trace
         val taskStatus = TextView(this).apply {
             text = currentState.taskStatusText
-            setTextColor(Color.parseColor("#FF93A4BD"))
+            setTextColor(Color.parseColor("#FF5B9BFF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1A77D7FF"))
+                setColor(Color.parseColor("#1A3A6BFF"))
                 cornerRadius = dp(8).toFloat()
             }
         }
         taskProgressView = taskStatus
-        deckContent.addView(taskStatus)
+        card.addView(taskStatus)
 
-        val replyBox = TextView(this).apply {
+        val detailBox = TextView(this).apply {
             text = currentState.lastMiniChatReply
-            setTextColor(Color.parseColor("#FFF3F7FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            maxLines = 4
+            setTextColor(Color.parseColor("#FFCBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(6), 0, dp(6))
+            setPadding(0, dp(6), 0, dp(8))
         }
-        miniReplyView = replyBox
-        deckContent.addView(replyBox)
+        statusDetailView = detailBox
+        card.addView(detailBox)
 
-        scrollContainer.addView(deckContent)
-        card.addView(scrollContainer)
+        // Contextual Approve button (only visible when an approval/intervention gate is active)
+        val approveBtn = createActionChip("Approve & Continue Pending Step", "#FF38E8B0") {
+            OrionOverlayBus.onApprovePendingRequested?.invoke()
+            refreshDynamicLabels()
+        }.apply {
+            visibility = if (currentState.hasPendingApproval) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        approveButtonView = approveBtn
+        card.addView(approveBtn)
 
-        // Section 5: Free-Form Dynamic AI / MCP / Android OS Directive Input
+        // Quick Mission Input
         val inputEdit = EditText(this).apply {
-            hint = "Enter any free-form AI directive, MCP JSON-RPC, URL, or OS command…"
-            setHintTextColor(Color.parseColor("#FF5E718D"))
-            setTextColor(Color.parseColor("#FFF3F7FF"))
+            hint = "Enter mission objective for ORION…"
+            setHintTextColor(Color.parseColor("#FF56637D"))
+            setTextColor(Color.parseColor("#FFF5F8FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setPadding(dp(10), dp(7), dp(10), dp(7))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#FF152238"))
+                setColor(Color.parseColor("#FF151C2C"))
                 cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#33A0CDFF"))
+                setStroke(dp(1), Color.parseColor("#339CB8FF"))
             }
         }
         card.addView(inputEdit)
 
-        val actionRow1 = LinearLayout(this).apply {
+        val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(6), 0, dp(2))
+            setPadding(0, dp(8), 0, dp(2))
         }
-        val sendBtn = createActionChip("Execute Bridge", "#FF77D7FF") {
+        row1.addView(createActionChip("Plan Mission", "#FF5B9BFF") {
             val text = inputEdit.text?.toString()?.trim().orEmpty()
             if (text.isNotEmpty()) {
                 inputEdit.setText("")
+                setExpandedMode(false)
                 OrionOverlayBus.onQuickPromptSubmitted?.invoke(text)
-                refreshDynamicLabels()
+                openMainApp()
             }
-        }
-        val voiceBtn = createActionChip("Voice Mic", "#FF7777FF") {
-            OrionOverlayBus.onVoiceToggleRequested?.invoke()
-        }
-        val pauseBtn = createActionChip("Pause/Resume", "#FFFFC857") {
+        })
+        row1.addView(createActionChip("Observe", "#FF6B7CFF") {
+            OrionOverlayBus.onRefreshObservationRequested?.invoke()
+            refreshDynamicLabels()
+        })
+        row1.addView(createActionChip("Pause/Resume", "#FFFFC857") {
             OrionOverlayBus.onPauseResumeRequested?.invoke()
             refreshDynamicLabels()
-        }
-        actionRow1.addView(sendBtn)
-        actionRow1.addView(voiceBtn)
-        actionRow1.addView(pauseBtn)
-        card.addView(actionRow1)
+        })
+        card.addView(row1)
 
-        val actionRow2 = LinearLayout(this).apply {
+        val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(2), 0, 0)
+            setPadding(0, dp(4), 0, 0)
         }
-        val cancelTaskBtn = createActionChip("Cancel", "#FFFF5C77") {
+        row2.addView(createActionChip("EMERGENCY STOP", "#FFFF5C77") {
             OrionOverlayBus.onCancelTaskRequested?.invoke()
             refreshDynamicLabels()
-        }
-        val expandFullBtn = createActionChip("Open MCP Studio", "#FF38E8B0") {
+        })
+        row2.addView(createActionChip("Command Center", "#FF38E8B0") {
             setExpandedMode(false)
-            val activityIntent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            startActivity(activityIntent)
-        }
-        val closeOverlayBtn = createActionChip("Close Orb", "#FF93A4BD") {
+            openMainApp()
+        })
+        row2.addView(createActionChip("Close", "#FF8C9AB5") {
             stopSelf()
-        }
-        actionRow2.addView(cancelTaskBtn)
-        actionRow2.addView(expandFullBtn)
-        actionRow2.addView(closeOverlayBtn)
-        card.addView(actionRow2)
+        })
+        card.addView(row2)
 
         expandedCardView = card
 
@@ -472,82 +371,29 @@ class OrionOverlayService : Service() {
         }
     }
 
-    private fun createSectionHeader(title: String): TextView {
-        return TextView(this).apply {
-            text = title
-            setTextColor(Color.parseColor("#FF77D7FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(6), 0, dp(4))
+    private fun openMainApp() {
+        val activityIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
+        runCatching { startActivity(activityIntent) }
     }
 
-    private fun createHorizontalChipRow(
-        items: List<Triple<String, String, () -> Unit>>
-    ): HorizontalScrollView {
-        val scroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(4)
-            }
-        }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        items.forEach { (label, hex, action) ->
-            row.addView(createActionChip(label, hex, action))
-        }
-        scroll.addView(row)
-        return scroll
-    }
-
-    private fun setExpandedMode(expanded: Boolean) {
-        val wm = windowManager ?: return
-        val container = rootContainer ?: return
-        val params = layoutParams ?: return
-
-        collapsedOrbView?.visibility = if (expanded) View.GONE else View.VISIBLE
-        expandedCardView?.visibility = if (expanded) View.VISIBLE else View.GONE
-
-        params.flags = if (expanded) {
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        }
-        refreshDynamicLabels()
-        runCatching { wm.updateViewLayout(container, params) }
-        OrionOverlayBus.updateState { it.copy(isExpanded = expanded) }
-    }
-
-    private fun refreshDynamicLabels() {
-        val state = OrionOverlayBus.state.value
-        modelBadgeView?.text =
-            "Brain: ${state.selectedModelDisplay} (${state.activeProviderId}) • ${state.activeProfile}"
-        historyPolicyBadgeView?.text =
-            "${state.chatHistoryPolicyLabel} • Live MCP Host"
-        taskProgressView?.text = state.taskStatusText
-        miniReplyView?.text = state.lastMiniChatReply
-    }
-
-    private fun createActionChip(label: String, hexColor: String, onClick: () -> Unit): Button {
+    private fun createActionChip(label: String, colorHex: String, onClick: () -> Unit): Button {
+        val parsed = Color.parseColor(colorHex)
         return Button(this).apply {
             text = label
             isAllCaps = false
-            setTextColor(Color.parseColor(hexColor))
+            setTextColor(parsed)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            minHeight = dp(30)
-            minimumHeight = dp(30)
+            minHeight = dp(34)
+            minimumHeight = dp(34)
             minWidth = 0
             minimumWidth = 0
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#18FFFFFF"))
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), Color.parseColor(hexColor))
+                setColor(Color.argb(36, Color.red(parsed), Color.green(parsed), Color.blue(parsed)))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), parsed)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -559,41 +405,60 @@ class OrionOverlayService : Service() {
         }
     }
 
-    private fun dp(value: Int): Int {
-        return TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            value.toFloat(),
-            resources.displayMetrics
-        ).toInt()
+    private fun setExpandedMode(expand: Boolean) {
+        val params = layoutParams ?: return
+        val wm = windowManager ?: return
+        val container = rootContainer ?: return
+
+        collapsedOrbView?.visibility = if (expand) View.GONE else View.VISIBLE
+        expandedCardView?.visibility = if (expand) View.VISIBLE else View.GONE
+        params.flags = if (expand) {
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        } else {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        }
+        refreshDynamicLabels()
+        runCatching { wm.updateViewLayout(container, params) }
+        OrionOverlayBus.updateState { it.copy(isExpanded = expand) }
+    }
+
+    private fun refreshDynamicLabels() {
+        val state = OrionOverlayBus.state.value
+        modelBadgeView?.text = "Provider: ${state.selectedModelDisplay} (${state.activeProviderId})"
+        taskProgressView?.text = state.taskStatusText
+        statusDetailView?.text = state.lastMiniChatReply
+        approveButtonView?.visibility = if (state.hasPendingApproval) View.VISIBLE else View.GONE
     }
 
     override fun onDestroy() {
         pulseAnimator?.cancel()
         pulseAnimator = null
-        try {
-            rootContainer?.let { windowManager?.removeView(it) }
-        } catch (_: Exception) {
+        val container = rootContainer
+        if (container != null) {
+            runCatching { windowManager?.removeView(container) }
         }
         rootContainer = null
         OrionOverlayBus.updateState { it.copy(isRunning = false, isExpanded = false) }
         super.onDestroy()
     }
 
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+
     companion object {
         const val ACTION_START_OVERLAY = "com.nirexion.orion.action.START_OVERLAY"
         const val ACTION_STOP_OVERLAY = "com.nirexion.orion.action.STOP_OVERLAY"
-        const val ACTION_SYNC_TELEMETRY = "com.nirexion.orion.action.SYNC_OVERLAY_TELEMETRY"
+        const val ACTION_SYNC_TELEMETRY = "com.nirexion.orion.action.SYNC_OVERLAY"
 
-        fun canDrawOverlays(context: Context): Boolean {
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Settings.canDrawOverlays(context)
-            } else {
-                true
-            }
-        }
+        fun canDrawOverlays(context: Context): Boolean = Settings.canDrawOverlays(context)
 
         fun startOverlay(context: Context) {
-            if (!canDrawOverlays(context)) return
             val intent = Intent(context, OrionOverlayService::class.java).apply {
                 action = ACTION_START_OVERLAY
             }
@@ -612,7 +477,7 @@ class OrionOverlayService : Service() {
             val intent = Intent(context, OrionOverlayService::class.java).apply {
                 action = ACTION_SYNC_TELEMETRY
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 }

@@ -20,9 +20,14 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.OrionDatabase
 
+object OrionEmergencyStopBus {
+    @Volatile
+    var onEmergencyStopRequested: (() -> Unit)? = null
+}
+
 /**
- * Foreground Service for eligible user-visible ongoing agent tasks (Section 11).
- * Respects Android foreground-service restrictions and provides Pause / Cancel controls.
+ * Foreground Service for eligible user-visible ongoing agent tasks.
+ * Respects Android foreground-service restrictions and provides Emergency Stop controls.
  */
 class OrionTaskForegroundService : Service() {
 
@@ -31,13 +36,14 @@ class OrionTaskForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP_SERVICE) {
+            OrionEmergencyStopBus.onEmergencyStopRequested?.invoke()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
         val taskGoal = intent?.getStringExtra(EXTRA_TASK_GOAL) ?: "Active Orion Agent Task"
-        val profile = intent?.getStringExtra(EXTRA_TASK_PROFILE) ?: "PRO"
+        val profile = intent?.getStringExtra(EXTRA_TASK_PROFILE) ?: "ORION"
         val progressText = intent?.getStringExtra(EXTRA_PROGRESS_TEXT) ?: "Executing structured plan…"
 
         ensureChannel()
