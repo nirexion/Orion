@@ -19,13 +19,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.orion.ui.AiConnectorTarget
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.ui.theme.OrionBackground
 
 /**
- * Minimal Single-Screen Floating Bridge App Root.
- * Hosts the single distraction-free ORION Launcher plus on-demand modal sheets
- * for the encrypted OpenAI Vault and the operational execution audit log.
+ * Zero-API-Key Android MCP Server App Shell.
+ * Hosts the single-screen ORION MCP Control Deck plus on-demand modal sheets for
+ * ChatGPT/Claude/Gemini connector setup, Installed App Scope picker, MCP Server/Tunnel
+ * settings, and the operational MCP tool audit log.
  */
 @Composable
 fun OrionAgentAppRoot(
@@ -34,12 +36,18 @@ fun OrionAgentAppRoot(
     val toastBanner by viewModel.toastBanner.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var showVaultSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var showAuditSheet by remember { mutableStateOf(false) }
+    var showAppPickerSheet by remember { mutableStateOf(false) }
+    var activeConnectorSheet by remember { mutableStateOf<AiConnectorTarget?>(null) }
 
-    BackHandler(enabled = showVaultSheet || showAuditSheet) {
-        showVaultSheet = false
+    val anySheetOpen = showSettingsSheet || showAuditSheet || showAppPickerSheet || activeConnectorSheet != null
+
+    BackHandler(enabled = anySheetOpen) {
+        showSettingsSheet = false
         showAuditSheet = false
+        showAppPickerSheet = false
+        activeConnectorSheet = null
     }
 
     LaunchedEffect(toastBanner) {
@@ -68,16 +76,18 @@ fun OrionAgentAppRoot(
             ) {
                 OrionMinimalLauncherScreen(
                     viewModel = viewModel,
-                    onOpenVaultSheet = { showVaultSheet = true },
-                    onOpenAuditSheet = { showAuditSheet = true }
+                    onOpenSettingsSheet = { showSettingsSheet = true },
+                    onOpenAuditSheet = { showAuditSheet = true },
+                    onOpenAppPickerSheet = { showAppPickerSheet = true },
+                    onOpenConnectorSheet = { target -> activeConnectorSheet = target }
                 )
             }
         }
 
-        if (showVaultSheet) {
-            OpenAiVaultBottomSheet(
+        if (showSettingsSheet) {
+            McpServerSettingsBottomSheet(
                 viewModel = viewModel,
-                onDismiss = { showVaultSheet = false }
+                onDismiss = { showSettingsSheet = false }
             )
         }
 
@@ -85,6 +95,21 @@ fun OrionAgentAppRoot(
             OperationalAuditBottomSheet(
                 viewModel = viewModel,
                 onDismiss = { showAuditSheet = false }
+            )
+        }
+
+        if (showAppPickerSheet) {
+            InstalledAppPickerBottomSheet(
+                viewModel = viewModel,
+                onDismiss = { showAppPickerSheet = false }
+            )
+        }
+
+        activeConnectorSheet?.let { connector ->
+            AiConnectorSetupBottomSheet(
+                target = connector,
+                viewModel = viewModel,
+                onDismiss = { activeConnectorSheet = null }
             )
         }
     }

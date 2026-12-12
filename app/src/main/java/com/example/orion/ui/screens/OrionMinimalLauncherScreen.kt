@@ -1,9 +1,10 @@
 package com.example.orion.ui.screens
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.provider.Settings
@@ -11,14 +12,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,34 +28,34 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,14 +68,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -87,7 +82,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.orion.core.AgentLoopPhase
+import com.example.orion.ui.AiConnectorTarget
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.ui.components.OrionEnergyOrb
 import com.example.ui.theme.OrionAmbientGlowBlue
@@ -104,29 +99,26 @@ import com.example.ui.theme.OrionTextMuted
 import com.example.ui.theme.OrionTextPrimary
 import com.example.ui.theme.OrionTextSecondary
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OrionMinimalLauncherScreen(
     viewModel: OrionAgentViewModel,
-    onOpenVaultSheet: () -> Unit,
-    onOpenAuditSheet: () -> Unit
+    onOpenSettingsSheet: () -> Unit,
+    onOpenAuditSheet: () -> Unit,
+    onOpenAppPickerSheet: () -> Unit,
+    onOpenConnectorSheet: (AiConnectorTarget) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
-    val bridgeSession by viewModel.bridgeSessionState.collectAsStateWithLifecycle()
-    val cmdState by viewModel.commandCenterState.collectAsStateWithLifecycle()
+    val mcpState by viewModel.mcpState.collectAsStateWithLifecycle()
+    val pairingToken by viewModel.mcpPairingToken.collectAsStateWithLifecycle()
     val accessibility by viewModel.accessibilitySnapshot.collectAsStateWithLifecycle()
     val visionState by viewModel.visionState.collectAsStateWithLifecycle()
     val overlayState by viewModel.overlayState.collectAsStateWithLifecycle()
     val orbState by viewModel.orbState.collectAsStateWithLifecycle()
-    val objectiveInput by viewModel.missionInputText.collectAsStateWithLifecycle()
-    val configuredProviders by viewModel.configuredProviders.collectAsStateWithLifecycle()
+    val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
+    val selfTestResult by viewModel.selfTestResult.collectAsStateWithLifecycle()
 
-    var colabUrlText by remember(prefs.colabNotebookUrl) {
-        mutableStateOf(prefs.colabNotebookUrl)
-    }
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
 
     DisposableEffect(lifecycleOwner) {
@@ -151,23 +143,14 @@ fun OrionMinimalLauncherScreen(
         }
     }
 
-    val hasApiKey = configuredProviders.contains("OPENAI") || viewModel.hasOpenAiApiKey()
-    val previewBitmap = remember(visionState.latestPreviewJpegBytes) {
-        visionState.latestPreviewJpegBytes?.let { bytes ->
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
-        }
+    fun copyToClipboard(label: String, value: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, value))
+        viewModel.showToast("Copied $label to clipboard.")
     }
-    val isLoopActive = cmdState.phase in setOf(
-        AgentLoopPhase.OBSERVING,
-        AgentLoopPhase.UNDERSTANDING,
-        AgentLoopPhase.PLANNING,
-        AgentLoopPhase.ACTING,
-        AgentLoopPhase.VERIFYING,
-        AgentLoopPhase.RECOVERING
-    )
 
-    val serverPointer = bridgeSession.lastProviderResponseId.ifBlank {
-        bridgeSession.providerConversationId.ifBlank { "New Thread" }
+    val maskedToken = remember(pairingToken) {
+        if (pairingToken.length > 16) "${pairingToken.take(14)}••••${pairingToken.takeLast(4)}" else "••••••••"
     }
 
     Box(
@@ -178,14 +161,14 @@ fun OrionMinimalLauncherScreen(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            OrionAmbientGlowBlue.copy(alpha = 0.34f),
+                            OrionAmbientGlowBlue.copy(alpha = 0.36f),
                             OrionBackground.copy(alpha = 0f)
                         ),
-                        center = Offset(size.width * 0.5f, size.height * 0.22f),
+                        center = Offset(size.width * 0.5f, size.height * 0.18f),
                         radius = size.width * 0.85f
                     ),
                     radius = size.width * 0.85f,
-                    center = Offset(size.width * 0.5f, size.height * 0.22f)
+                    center = Offset(size.width * 0.5f, size.height * 0.18f)
                 )
             },
         contentAlignment = Alignment.TopCenter
@@ -198,7 +181,7 @@ fun OrionMinimalLauncherScreen(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 1. Minimal Top Bar: Brand Identity + OpenAI Server-History Pill + Audit & Vault Icons
+            // 1. Minimal Top Bar: ORION MCP Identity (Zero AI API Key Guarantee)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -216,36 +199,33 @@ fun OrionMinimalLauncherScreen(
                         )
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = OrionElectricBlue.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, OrionPrimaryCyan.copy(alpha = 0.4f))
+                            color = if (mcpState.isRunning) {
+                                OrionStatusVerified.copy(alpha = 0.18f)
+                            } else {
+                                OrionElectricBlue.copy(alpha = 0.16f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (mcpState.isRunning) OrionStatusVerified.copy(alpha = 0.55f)
+                                else OrionPrimaryCyan.copy(alpha = 0.4f)
+                            )
                         ) {
                             Text(
-                                text = prefs.reasoningModelId.ifBlank { "gpt-4o" },
+                                text = if (mcpState.isRunning) "MCP LIVE :${mcpState.port}" else "MCP SERVER",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = OrionPrimaryCyan,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                color = if (mcpState.isRunning) OrionStatusVerified else OrionPrimaryCyan,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                             )
                         }
                     }
                     Spacer(modifier = Modifier.height(2.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CloudDone,
-                            contentDescription = "OpenAI Server-Side History",
-                            tint = OrionStatusVerified,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "OpenAI history only • $serverPointer",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = OrionTextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "No API keys needed • Chat history stays in your AI app",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OrionTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -257,72 +237,135 @@ fun OrionMinimalLauncherScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.History,
-                            contentDescription = "Operational Audit Log",
+                            contentDescription = "MCP Tool Audit Log",
                             tint = OrionTextSecondary
                         )
                     }
                     IconButton(
-                        onClick = onOpenVaultSheet,
+                        onClick = onOpenSettingsSheet,
                         modifier = Modifier
                             .size(48.dp)
-                            .testTag("open_vault_sheet_button")
+                            .testTag("open_mcp_settings_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Tune,
-                            contentDescription = "OpenAI Vault and Settings",
-                            tint = if (hasApiKey) OrionPrimaryCyan else OrionStatusWarning
+                            contentDescription = "MCP Server & Tunnel Settings",
+                            tint = OrionPrimaryCyan
                         )
                     }
                 }
             }
 
-            // 2. Hero Bridge Orb + Live Status Core
+            // 2. Central MCP Status Orb + Primary Start/Stop & Instant STOP Controls
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 OrionEnergyOrb(
                     state = orbState,
-                    size = 136.dp,
-                    onClick = {
-                        if (hasApiKey) {
-                            viewModel.observeAndSendToSelectedAi()
-                        } else {
-                            onOpenVaultSheet()
-                        }
-                    },
-                    modifier = Modifier.testTag("launcher_status_orb")
+                    size = 128.dp,
+                    onClick = { viewModel.toggleMcpServer() },
+                    modifier = Modifier.testTag("mcp_status_orb")
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = cmdState.phase.label,
+                    text = when {
+                        mcpState.emergencyStopped -> "EMERGENCY STOPPED"
+                        mcpState.isPaused -> "MCP Server Paused"
+                        mcpState.activeToolName != null -> "Executing: ${mcpState.activeToolName}"
+                        mcpState.isRunning -> "Listening for AI Connectors"
+                        else -> "MCP Server Ready"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = when {
-                        cmdState.pendingApproval != null -> OrionStatusWarning
-                        isLoopActive -> OrionStatusVerified
-                        cmdState.phase == AgentLoopPhase.FAILED ||
-                            cmdState.phase == AgentLoopPhase.UNSUPPORTED_BLOCKED -> OrionStatusError
+                        mcpState.emergencyStopped -> OrionStatusError
+                        mcpState.isPaused -> OrionStatusWarning
+                        mcpState.isRunning -> OrionStatusVerified
                         else -> OrionTextPrimary
                     }
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = cmdState.aiReasoningSummary.ifBlank {
-                        "OpenAI sees your authorized screen and runs verified actions inside Google Colab."
-                    },
+                    text = mcpState.lastStatusMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = OrionTextSecondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp)
                 )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                if (!mcpState.isRunning) {
+                    Button(
+                        onClick = { viewModel.startMcpServer(dockFloatingOrb = true) },
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(vertical = 15.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OrionElectricBlue,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("start_mcp_server_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PowerSettingsNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Start MCP Server & Floating STOP Orb", style = MaterialTheme.typography.labelLarge)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.toggleMcpPauseResume() },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, OrionStatusWarning),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = OrionStatusWarning),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("pause_mcp_button")
+                        ) {
+                            Icon(
+                                imageVector = if (mcpState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (mcpState.isPaused) "Resume" else "Pause")
+                        }
+                        Button(
+                            onClick = { viewModel.triggerMcpEmergencyStop() },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OrionStatusError,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(48.dp)
+                                .testTag("emergency_stop_mcp_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.StopCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("EMERGENCY STOP")
+                        }
+                    }
+                }
             }
 
-            // 3. Contextual Safety Approval Gate (if paused awaiting approval)
-            AnimatedVisibility(visible = cmdState.pendingApproval != null) {
-                val pending = cmdState.pendingApproval
+            // Optional Contextual Approval Gate (if user opted into confirm-sensitive mode)
+            AnimatedVisibility(visible = mcpState.pendingApproval != null) {
+                val pending = mcpState.pendingApproval
                 if (pending != null) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -340,12 +383,12 @@ fun OrionMinimalLauncherScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Security,
-                                    contentDescription = "Approval Required",
+                                    contentDescription = null,
                                     tint = OrionStatusWarning,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Approve Action: ${pending.stepTitle}",
+                                    text = "${pending.clientName} wants to run ${pending.toolName}",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = OrionStatusWarning
                                 )
@@ -357,77 +400,96 @@ fun OrionMinimalLauncherScreen(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Button(
-                                    onClick = { viewModel.respondToApproval(true) },
+                                    onClick = { viewModel.resolvePendingApproval(true) },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = OrionStatusVerified,
                                         contentColor = Color(0xFF032117)
                                     ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("approve_pending_action_button")
-                                ) {
-                                    Text("Approve Step")
-                                }
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Approve") }
                                 OutlinedButton(
-                                    onClick = { viewModel.respondToApproval(false) },
+                                    onClick = { viewModel.resolvePendingApproval(false) },
                                     border = BorderStroke(1.dp, OrionStatusError),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = OrionStatusError),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("deny_pending_action_button")
-                                ) {
-                                    Text("Deny")
-                                }
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Deny") }
                             }
                         }
                     }
                 }
             }
 
-            // 4. OpenAI Key Callout (only shown if API key is missing)
-            AnimatedVisibility(visible = !hasApiKey) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = OrionStatusWarning.copy(alpha = 0.1f),
-                    border = BorderStroke(1.dp, OrionStatusWarning.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenVaultSheet() }
-                        .testTag("configure_openai_key_banner")
+            // 3. Work Scope Switcher: Entire Screen (Any Work) vs Select Specific App
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = OrionSecondaryBackground,
+                border = BorderStroke(1.dp, OrionGlassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Text(
+                        text = "Autonomous Work Scope",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = OrionTextPrimary
+                    )
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Key,
-                            contentDescription = "OpenAI Key Required",
-                            tint = OrionStatusWarning,
-                            modifier = Modifier.size(20.dp)
+                        ScopeOptionChip(
+                            label = "Entire Screen",
+                            subtitle = "Any app or task",
+                            selected = !mcpState.isAppScoped,
+                            icon = Icons.Default.Fullscreen,
+                            onClick = { viewModel.setWorkScopeEntireScreen() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("scope_entire_screen_chip")
                         )
-                        Column(modifier = Modifier.weight(1f)) {
+                        ScopeOptionChip(
+                            label = if (mcpState.isAppScoped) mcpState.targetAppLabel else "Select App",
+                            subtitle = if (mcpState.isAppScoped) "Pinned app scope" else "Pin specific work",
+                            selected = mcpState.isAppScoped,
+                            icon = Icons.Default.Apps,
+                            onClick = {
+                                viewModel.refreshInstalledAppsList()
+                                onOpenAppPickerSheet()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("scope_select_app_chip")
+                        )
+                    }
+                    if (mcpState.isAppScoped) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = "Connect OpenAI API Key",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = OrionTextPrimary
+                                text = "Locked to: ${mcpState.targetAppPackage}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OrionPrimaryCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            Text(
-                                text = "Stored in Android Keystore. Conversations live on OpenAI only.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = OrionTextSecondary
-                            )
+                            TextButton(
+                                onClick = {
+                                    viewModel.openInstalledApp(mcpState.targetAppPackage, mcpState.targetAppLabel)
+                                }
+                            ) {
+                                Text("Open App", color = OrionStatusVerified)
+                            }
                         }
-                        Text(
-                            text = "Set",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = OrionStatusWarning
-                        )
                     }
                 }
             }
 
-            // 5. Three 1-Tap Android Permission Readiness Chips
+            // 4. Three 1-Tap Android Permission Readiness Chips
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -464,7 +526,7 @@ fun OrionMinimalLauncherScreen(
                         .testTag("perm_vision_chip")
                 )
                 PermissionReadinessChip(
-                    label = "Overlay",
+                    label = "STOP Orb",
                     isReady = hasOverlayPermission && overlayState.isRunning,
                     isPartial = hasOverlayPermission && !overlayState.isRunning,
                     icon = Icons.Default.Layers,
@@ -488,302 +550,221 @@ fun OrionMinimalLauncherScreen(
                 )
             }
 
-            // 6. Compact Live Vision Strip (Authorized Preview + Privacy Auto-Pause Status)
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = OrionSecondaryBackground,
-                border = BorderStroke(1.dp, OrionGlassBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            // 5. Connect Your AI Chats (ChatGPT • Claude • Gemini)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Connect in Your AI Chat (Zero API Keys)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = OrionTextPrimary
+                )
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 62.dp, height = 74.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(OrionElevatedSurface),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (previewBitmap != null && !visionState.lastScreenshotSuppressedForPrivacy) {
-                            Image(
-                                bitmap = previewBitmap,
-                                contentDescription = "Live Authorized Screen Frame",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (visionState.lastScreenshotSuppressedForPrivacy) {
-                                    Icons.Default.VisibilityOff
-                                } else {
-                                    Icons.AutoMirrored.Filled.ScreenShare
-                                },
-                                contentDescription = "Vision Standby",
-                                tint = if (visionState.lastScreenshotSuppressedForPrivacy) {
-                                    OrionStatusWarning
-                                } else {
-                                    OrionTextMuted
-                                },
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = if (visionState.lastScreenshotSuppressedForPrivacy) {
-                                "Privacy Shield Active"
-                            } else if (visionState.isLiveMediaProjectionActive) {
-                                "Live Vision • ${visionState.observationMode.label}"
-                            } else {
-                                "Screen Vision Standby"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = OrionTextPrimary
-                        )
-                        Text(
-                            text = visionState.statusNotice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = OrionTextSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Retention: ${visionState.retentionPolicy.label}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = OrionPrimaryCyan
-                        )
-                    }
-
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        IconButton(
-                            onClick = { viewModel.observeAndSendToSelectedAi() },
+                    AiConnectorTarget.entries.forEach { target ->
+                        ConnectorPresetCard(
+                            target = target,
+                            onClick = { onOpenConnectorSheet(target) },
                             modifier = Modifier
-                                .size(40.dp)
-                                .testTag("send_screen_to_openai_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Send Screen to OpenAI",
-                                tint = OrionPrimaryCyan,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        if (visionState.hasActiveTemporaryScreenshot) {
-                            IconButton(
-                                onClick = { viewModel.purgeTemporaryScreenshots() },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("purge_temp_vision_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteSweep,
-                                    contentDescription = "Purge Temporary Screenshot",
-                                    tint = OrionTextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
+                                .weight(1f)
+                                .testTag("connector_card_${target.name.lowercase()}")
+                        )
                     }
                 }
             }
 
-            // 7. Google Colab Notebook URL + Objective Composer + Primary Floating Bridge CTA
+            // 6. Active MCP Endpoint + Pairing Token + Real Loopback Live Self-Test
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = OrionSecondaryBackground,
                 border = BorderStroke(1.dp, OrionGlassBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedTextField(
-                        value = colabUrlText,
-                        onValueChange = { colabUrlText = it },
-                        label = { Text("Google Colab Notebook URL") },
-                        placeholder = { Text("https://colab.research.google.com/") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = OrionPrimaryCyan,
-                            unfocusedBorderColor = OrionGlassBorder,
-                            focusedTextColor = OrionTextPrimary,
-                            unfocusedTextColor = OrionTextPrimary,
-                            focusedLabelColor = OrionPrimaryCyan,
-                            unfocusedLabelColor = OrionTextSecondary,
-                            cursorColor = OrionPrimaryCyan
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("colab_url_input")
-                    )
-
-                    OutlinedTextField(
-                        value = objectiveInput,
-                        onValueChange = { viewModel.updateMissionInput(it) },
-                        label = { Text("What should OpenAI do in Colab?") },
-                        placeholder = { Text("e.g., Connect GPU runtime, inspect traceback, and fix the cell…") },
-                        minLines = 2,
-                        maxLines = 4,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = OrionPrimaryCyan,
-                            unfocusedBorderColor = OrionGlassBorder,
-                            focusedTextColor = OrionTextPrimary,
-                            unfocusedTextColor = OrionTextPrimary,
-                            focusedLabelColor = OrionPrimaryCyan,
-                            unfocusedLabelColor = OrionTextSecondary,
-                            cursorColor = OrionPrimaryCyan
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("objective_input")
-                    )
-
-                    // Quick Colab Starter Chips
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        QuickStarterChip(
-                            label = "Connect GPU & Inspect",
-                            onClick = {
-                                viewModel.updateMissionInput(
-                                    "Connect the Google Colab runtime, verify GPU/RAM availability, and summarize the open notebook state."
-                                )
-                            }
-                        )
-                        QuickStarterChip(
-                            label = "Run Test Cell",
-                            onClick = {
-                                viewModel.updateMissionInput(
-                                    "Add a harmless Python cell printing ORION_COLAB_VERIFY_OK, run it, and verify the output."
-                                )
-                            }
-                        )
-                        QuickStarterChip(
-                            label = "Fix Python Error",
-                            onClick = {
-                                viewModel.updateMissionInput(
-                                    "Inspect the latest Python traceback on screen in Google Colab, diagnose the root cause, and fix it safely."
-                                )
-                            }
-                        )
-                    }
-
-                    // Primary CTA: Launch Floating Bridge & Open Google Colab
-                    Button(
-                        onClick = {
-                            viewModel.launchFloatingBridgeAndOpenColab(
-                                colabUrlInput = colabUrlText,
-                                objectiveInput = objectiveInput,
-                                startLoopImmediately = objectiveInput.isNotBlank()
-                            )
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(vertical = 15.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = OrionElectricBlue,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("launch_floating_bridge_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.RocketLaunch,
-                            contentDescription = null,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (objectiveInput.isNotBlank()) {
-                                "Launch Floating Bridge & Run"
-                            } else {
-                                "Launch Floating Bridge Over Colab"
-                            },
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-
-                    // Active Loop Controls (Pause/Resume + Emergency Stop) or Secondary Dock-Only Control
-                    if (isLoopActive || cmdState.isPaused) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = { viewModel.togglePauseResume() },
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, OrionStatusWarning),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = OrionStatusWarning),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("pause_resume_loop_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (cmdState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                            Icon(
+                                imageVector = Icons.Default.Hub,
+                                contentDescription = null,
+                                tint = OrionPrimaryCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (mcpState.publicTunnelUrl.isNotBlank()) "HTTPS Tunnel Endpoint" else "Local MCP Endpoint",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OrionTextPrimary
+                            )
+                        }
+                        TextButton(
+                            onClick = onOpenSettingsSheet,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            Text("Set HTTPS Tunnel", style = MaterialTheme.typography.labelSmall, color = OrionPrimaryCyan)
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = OrionElevatedSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = mcpState.effectiveConnectorUrl,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = OrionStatusVerified,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Bearer Token: $maskedToken",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OrionTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { copyToClipboard("MCP URL", mcpState.effectiveConnectorUrl) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, OrionGlassBorder),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("copy_mcp_url_button")
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Copy URL", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = { copyToClipboard("MCP Bearer Token", pairingToken) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, OrionGlassBorder),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("copy_mcp_token_button")
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Copy Token", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Button(
+                            onClick = { viewModel.runLiveMcpSelfTest() },
+                            enabled = !isRunningSelfTest,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OrionElectricBlue.copy(alpha = 0.24f),
+                                contentColor = OrionPrimaryCyan
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("test_mcp_live_button")
+                        ) {
+                            if (isRunningSelfTest) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = OrionPrimaryCyan
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (cmdState.isPaused) "Resume" else "Pause")
-                            }
-                            Button(
-                                onClick = { viewModel.triggerEmergencyStop() },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = OrionStatusError,
-                                    contentColor = Color.White
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("emergency_stop_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.StopCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("STOP")
+                            } else {
+                                Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Test Live", style = MaterialTheme.typography.labelSmall)
                             }
                         }
-                    } else {
+                    }
+
+                    if (!selfTestResult.isNullOrBlank()) {
+                        Text(
+                            text = selfTestResult.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selfTestResult.orEmpty().startsWith("Live MCP")) {
+                                OrionStatusVerified
+                            } else {
+                                OrionStatusWarning
+                            }
+                        )
+                    }
+                }
+            }
+
+            // 7. Recent Live MCP Commands Strip (Zero Local Chat History)
+            if (mcpState.recentCalls.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = OrionSecondaryBackground,
+                    border = BorderStroke(1.dp, OrionGlassBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Text(
+                                text = "Recent AI Connector Commands",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OrionTextPrimary
+                            )
                             TextButton(
-                                onClick = { viewModel.toggleFloatingOverlay() },
-                                modifier = Modifier.testTag("toggle_floating_orb_button")
+                                onClick = onOpenAuditSheet,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                             ) {
-                                Text(
-                                    text = if (overlayState.isRunning) "Hide Floating Orb" else "Dock Floating Orb Only",
-                                    color = OrionPrimaryCyan
-                                )
+                                Text("All Logs", style = MaterialTheme.typography.labelSmall, color = OrionPrimaryCyan)
                             }
-                            TextButton(
-                                onClick = { viewModel.startNewOpenAiServerThread() },
-                                modifier = Modifier.testTag("new_openai_thread_button")
+                        }
+                        mcpState.recentCalls.take(3).forEach { call ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${call.clientName} -> ${call.toolName}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = OrionTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = call.summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OrionTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Text(
-                                    text = "New OpenAI Thread",
-                                    color = OrionTextSecondary
+                                    text = call.status,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (call.status == "VERIFIED") OrionStatusVerified else OrionStatusError
                                 )
                             }
                         }
@@ -791,7 +772,114 @@ fun OrionMinimalLauncherScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun ScopeOptionChip(
+    label: String,
+    subtitle: String,
+    selected: Boolean,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) OrionElectricBlue.copy(alpha = 0.2f) else OrionElevatedSurface,
+        border = BorderStroke(
+            1.dp,
+            if (selected) OrionPrimaryCyan else OrionGlassBorder
+        ),
+        modifier = modifier.height(62.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) OrionPrimaryCyan else OrionTextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = OrionTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) OrionPrimaryCyan else OrionTextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectorPresetCard(
+    target: AiConnectorTarget,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = OrionSecondaryBackground,
+        border = BorderStroke(1.dp, OrionGlassBorder),
+        modifier = modifier.height(86.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = target.displayName,
+                    tint = OrionPrimaryCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = null,
+                    tint = OrionTextMuted,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Column {
+                Text(
+                    text = target.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = OrionTextPrimary,
+                    maxLines = 1
+                )
+                Text(
+                    text = "MCP Setup",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OrionPrimaryCyan,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -847,7 +935,7 @@ private fun PermissionReadinessChip(
             Text(
                 text = when {
                     isReady -> "Active"
-                    isPartial -> "Tap to dock"
+                    isPartial -> "Dock Orb"
                     else -> "Grant"
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -855,25 +943,5 @@ private fun PermissionReadinessChip(
                 fontWeight = FontWeight.Medium
             )
         }
-    }
-}
-
-@Composable
-private fun QuickStarterChip(
-    label: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = OrionElevatedSurface,
-        border = BorderStroke(1.dp, OrionGlassBorder)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = OrionTextPrimary,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-        )
     }
 }

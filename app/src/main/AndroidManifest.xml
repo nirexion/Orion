@@ -105,6 +105,12 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".orion.mcp.OrionMcpServerService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".orion.accessibility.OrionAccessibilityService"
             android:exported="false"
             android:label="@string/app_name"

@@ -50,7 +50,14 @@ data class OrionUserPreferences(
     val colabNotebookUrl: String = "https://colab.research.google.com/",
     val spikeDriveRootPath: String = "/content/drive/MyDrive/SPIKE/teacher_student_v2",
     val maxRetryLimit: Int = 3,
-    val preserveOriginalWeightsLock: Boolean = true
+    val preserveOriginalWeightsLock: Boolean = true,
+    // Embedded Android MCP Server Configuration (Zero AI API Key Required)
+    val mcpServerPort: Int = 8765,
+    val mcpPublicTunnelUrl: String = "",
+    val mcpRequireApprovalForSensitive: Boolean = false,
+    val mcpScopeMode: String = "ENTIRE_SCREEN", // "ENTIRE_SCREEN" or "SELECTED_APP"
+    val mcpTargetAppPackage: String = "",
+    val mcpTargetAppLabel: String = ""
 )
 
 class OrionPreferencesStore(private val context: Context) {
@@ -79,6 +86,12 @@ class OrionPreferencesStore(private val context: Context) {
         val SPIKE_DRIVE_ROOT_PATH = stringPreferencesKey("spike_drive_root_path")
         val MAX_RETRY_LIMIT = intPreferencesKey("max_retry_limit")
         val PRESERVE_WEIGHTS_LOCK = booleanPreferencesKey("preserve_weights_lock")
+        val MCP_SERVER_PORT = intPreferencesKey("mcp_server_port")
+        val MCP_PUBLIC_TUNNEL_URL = stringPreferencesKey("mcp_public_tunnel_url")
+        val MCP_REQUIRE_APPROVAL_SENSITIVE = booleanPreferencesKey("mcp_require_approval_sensitive")
+        val MCP_SCOPE_MODE = stringPreferencesKey("mcp_scope_mode")
+        val MCP_TARGET_APP_PACKAGE = stringPreferencesKey("mcp_target_app_package")
+        val MCP_TARGET_APP_LABEL = stringPreferencesKey("mcp_target_app_label")
     }
 
     val preferencesFlow: Flow<OrionUserPreferences> = context.orionDataStore.data.map { prefs ->
@@ -110,7 +123,13 @@ class OrionPreferencesStore(private val context: Context) {
             spikeDriveRootPath = prefs[Keys.SPIKE_DRIVE_ROOT_PATH]
                 ?: "/content/drive/MyDrive/SPIKE/teacher_student_v2",
             maxRetryLimit = (prefs[Keys.MAX_RETRY_LIMIT] ?: 3).coerceIn(1, 6),
-            preserveOriginalWeightsLock = prefs[Keys.PRESERVE_WEIGHTS_LOCK] ?: true
+            preserveOriginalWeightsLock = prefs[Keys.PRESERVE_WEIGHTS_LOCK] ?: true,
+            mcpServerPort = (prefs[Keys.MCP_SERVER_PORT] ?: 8765).coerceIn(1024, 65535),
+            mcpPublicTunnelUrl = prefs[Keys.MCP_PUBLIC_TUNNEL_URL] ?: "",
+            mcpRequireApprovalForSensitive = prefs[Keys.MCP_REQUIRE_APPROVAL_SENSITIVE] ?: false,
+            mcpScopeMode = prefs[Keys.MCP_SCOPE_MODE] ?: "ENTIRE_SCREEN",
+            mcpTargetAppPackage = prefs[Keys.MCP_TARGET_APP_PACKAGE] ?: "",
+            mcpTargetAppLabel = prefs[Keys.MCP_TARGET_APP_LABEL] ?: ""
         )
     }
 
@@ -216,5 +235,34 @@ class OrionPreferencesStore(private val context: Context) {
 
     suspend fun setMemoryAutoCapture(enabled: Boolean) {
         context.orionDataStore.edit { prefs -> prefs[Keys.MEMORY_AUTO_CAPTURE] = enabled }
+    }
+
+    suspend fun setMcpServerConfiguration(
+        port: Int,
+        publicTunnelUrl: String,
+        requireApprovalForSensitive: Boolean
+    ) {
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.MCP_SERVER_PORT] = port.coerceIn(1024, 65535)
+            prefs[Keys.MCP_PUBLIC_TUNNEL_URL] = publicTunnelUrl.trim()
+            prefs[Keys.MCP_REQUIRE_APPROVAL_SENSITIVE] = requireApprovalForSensitive
+        }
+    }
+
+    suspend fun setMcpWorkScope(
+        scopeMode: String,
+        targetAppPackage: String = "",
+        targetAppLabel: String = ""
+    ) {
+        context.orionDataStore.edit { prefs ->
+            val normalized = if (scopeMode == "SELECTED_APP" && targetAppPackage.isNotBlank()) {
+                "SELECTED_APP"
+            } else {
+                "ENTIRE_SCREEN"
+            }
+            prefs[Keys.MCP_SCOPE_MODE] = normalized
+            prefs[Keys.MCP_TARGET_APP_PACKAGE] = if (normalized == "SELECTED_APP") targetAppPackage.trim() else ""
+            prefs[Keys.MCP_TARGET_APP_LABEL] = if (normalized == "SELECTED_APP") targetAppLabel.trim() else ""
+        }
     }
 }

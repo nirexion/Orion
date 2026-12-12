@@ -1,0 +1,226 @@
+package com.example
+
+import com.example.orion.mcp.AndroidMcpToolExecutor
+import com.example.orion.mcp.McpToolHandler
+import com.example.orion.mcp.McpToolResult
+import com.example.orion.mcp.OrionMcpHttpServer
+import com.example.orion.mcp.OrionMcpProtocolEngine
+import com.example.orion.mcp.OrionMcpStateBus
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * End-to-end TCP/HTTP & Protocol Test Suite for ORION's Zero-API-Key Android MCP Server.
+ * Verifies Bearer authentication, strict CORS origin allowlist, full MCP 2025-03-26
+ * JSON-RPC handshake (`initialize`, `tools/list`, `tools/call`, `resources/list`),
+ * Emergency Stop kill-switch, and Selected-App Work Scope enforcement.
+ */
+class OrionMcpServerTest {
+
+    private lateinit var server: OrionMcpHttpServer
+    private lateinit var token: String
+    private var port: Int = 0
+    private val http = OkHttpClient()
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    private val recordedCalls = mutableListOf<Pair<String, Map<String, Any?>>>()
+
+    @Before
+    fun setUp() {
+        OrionMcpStateBus.clearEmergencyStop()
+        token = OrionMcpHttpServer.generateSecureBearerToken()
+        recordedCalls.clear()
+
+        val testHandler = object : McpToolHandler {
+            override suspend fun executeTool(
+                toolName: String,
+                arguments: Map<String, Any?>,
+                clientName: String
+            ): McpToolResult {
+                recordedCalls.add(toolName to arguments)
+                return McpToolResult(
+                    content = listOf(
+                        mapOf("type" to "text", "text" to "Executed $toolName for $clientName")
+                    ),
+                    isError = false
+                )
+            }
+
+            override suspend fun readResource(uri: String, clientName: String): Pair<String, String> =
+                "text/plain" to "Resource $uri ok"
+        }
+
+        val engine = OrionMcpProtocolEngine(testHandler)
+        server = OrionMcpHttpServer(protocolEngine = engine, bearerTokenProvider = { token })
+        port = server.start(port = 0).getOrThrow() // Ephemeral OS-assigned loopback port
+    }
+
+    @After
+    fun tearDown() {
+        server.stop()
+        OrionMcpStateBus.clearEmergencyStop()
+    }
+
+    @Test
+    fun healthEndpointIsReachableAndProtectedRoutesRequireBearerAuth() {
+        val healthReq = Request.Builder().url("http://127.0.0.1:$port/health").get().build()
+        http.newCall(healthReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(resp.body?.string().orEmpty().contains("orion-android-mcp"))
+        }
+
+        // Unauthenticated POST /mcp MUST be rejected with 401
+        val unauthReq = Request.Builder()
+            .url("http://127.0.0.1:$port/mcp")
+            .post("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""".toRequestBody(jsonType))
+            .build()
+        http.newCall(unauthReq).execute().use { resp ->
+            assertEquals(401, resp.code)
+        }
+
+        // Wrong Bearer token MUST also be rejected with 401
+        val wrongReq = Request.Builder()
+            .url("http://127.0.0.1:$port/mcp")
+            .addHeader("Authorization", "Bearer wrong_token_value")
+            .post("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""".toRequestBody(jsonType))
+            .build()
+        http.newCall(wrongReq).execute().use { resp ->
+            assertEquals(401, resp.code)
+        }
+    }
+
+    @Test
+    fun corsAllowlistAllowsChatGptClaudeGeminiAndBlocksUntrustedOrigins() {
+        assertEquals("https://chatgpt.com", OrionMcpHttpServer.resolveAllowedOrigin("https://chatgpt.com"))
+        assertEquals("https://claude.ai", OrionMcpHttpServer.resolveAllowedOrigin("https://claude.ai"))
+        assertEquals("https://gemini.google.com", OrionMcpHttpServer.resolveAllowedOrigin("https://gemini.google.com"))
+        assertNull(OrionMcpHttpServer.resolveAllowedOrigin("https://evil.example.com"))
+
+        // Verify live HTTP response omits Access-Control-Allow-Origin for untrusted origins
+        val badOriginReq = Request.Builder()
+            .url("http://127.0.0.1:$port/health")
+            .addHeader("Origin", "https://evil.example.com")
+            .get()
+            .build()
+        http.newCall(badOriginReq).execute().use { resp ->
+            assertNull(resp.header("Access-Control-Allow-Origin"))
+        }
+
+        // Verify ChatGPT origin IS explicitly echoed (never wildcard *)
+        val goodOriginReq = Request.Builder()
+            .url("http://127.0.0.1:$port/health")
+            .addHeader("Origin", "https://chatgpt.com")
+            .get()
+            .build()
+        http.newCall(goodOriginReq).execute().use { resp ->
+            assertEquals("https://chatgpt.com", resp.header("Access-Control-Allow-Origin"))
+        }
+    }
+
+    @Test
+    fun fullLiveMcpHandshakeListsAllElevenToolsAndExecutesToolCalls() = runBlocking {
+        // 1. Live loopback self-test helper verifies initialize + all 11 tools
+        val selfTest = OrionMcpHttpServer.runLocalHandshakeSelfTest(port, token)
+        assertTrue(selfTest.isSuccess)
+        assertTrue(selfTest.getOrThrow().contains("11 Android tools verified"))
+
+        // 2. Execute live tools/call as ChatGPT Connector
+        val callBody = """
+            {
+              "jsonrpc": "2.0",
+              "id": 9,
+              "method": "tools/call",
+              "params": {
+                "name": "tap_element",
+                "arguments": { "target_text": "Connect" }
+              }
+            }
+        """.trimIndent()
+        val callReq = Request.Builder()
+            .url("http://127.0.0.1:$port/mcp")
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("User-Agent", "ChatGPT-MCP-Connector/1.0")
+            .post(callBody.toRequestBody(jsonType))
+            .build()
+
+        http.newCall(callReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val body = resp.body?.string().orEmpty()
+            assertTrue(body.contains("Executed tap_element for ChatGPT Connector"))
+        }
+        assertEquals(1, recordedCalls.size)
+        assertEquals("tap_element", recordedCalls.first().first)
+    }
+
+    @Test
+    fun emergencyStopImmediatelyRejectsIncomingAiToolCalls() {
+        OrionMcpStateBus.triggerEmergencyStop()
+
+        val callBody = """
+            {
+              "jsonrpc": "2.0",
+              "id": 10,
+              "method": "tools/call",
+              "params": { "name": "observe_screen", "arguments": {} }
+            }
+        """.trimIndent()
+        val req = Request.Builder()
+            .url("http://127.0.0.1:$port/mcp")
+            .addHeader("Authorization", "Bearer $token")
+            .post(callBody.toRequestBody(jsonType))
+            .build()
+
+        http.newCall(req).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val body = resp.body?.string().orEmpty()
+            assertTrue(body.contains("Emergency Stop"))
+            assertTrue(body.contains("\"isError\":true"))
+        }
+        assertEquals(0, recordedCalls.size)
+    }
+
+    @Test
+    fun workScopeGuardAllowsEntireScreenAndRestrictsPinnedApp() {
+        // Entire Screen allows any foreground app
+        assertNull(
+            AndroidMcpToolExecutor.checkScopeViolation(
+                scopeMode = "ENTIRE_SCREEN",
+                pinnedPackage = "",
+                pinnedLabel = "",
+                activePackage = "com.android.chrome"
+            )
+        )
+
+        // Pinned App allows matching package
+        assertNull(
+            AndroidMcpToolExecutor.checkScopeViolation(
+                scopeMode = "SELECTED_APP",
+                pinnedPackage = "com.android.chrome",
+                pinnedLabel = "Chrome",
+                activePackage = "com.android.chrome"
+            )
+        )
+
+        // Pinned App blocks a different foreground package cleanly
+        val violation = AndroidMcpToolExecutor.checkScopeViolation(
+            scopeMode = "SELECTED_APP",
+            pinnedPackage = "com.android.chrome",
+            pinnedLabel = "Chrome",
+            activePackage = "com.android.settings"
+        )
+        assertNotNull(violation)
+        assertTrue(violation!!.contains("SCOPE_BLOCKED"))
+        assertFalse(violation.isBlank())
+    }
+}

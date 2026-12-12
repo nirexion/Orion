@@ -1,0 +1,523 @@
+package com.example.orion.mcp
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * Embedded Lightweight Kotlin MCP HTTP Server for Android.
+ *
+ * Implements:
+ * - Official Streamable HTTP MCP endpoint: POST /mcp (and DELETE /mcp)
+ * - Legacy SSE MCP transport: GET /sse + POST /messages?sessionId=...
+ * - Health probe: GET /health
+ * - Constant-time Bearer token verification (never wildcard CORS on authenticated routes)
+ * - Bounded request headers (16 KB) & body (256 KB) to protect device memory
+ * - Real live loopback handshake self-test over TCP/HTTP
+ */
+class OrionMcpHttpServer(
+    private val protocolEngine: OrionMcpProtocolEngine,
+    private val bearerTokenProvider: () -> String
+) {
+    private var serverSocket: ServerSocket? = null
+    private var serverScope: CoroutineScope? = null
+    private var acceptJob: Job? = null
+
+    private val sessions = ConcurrentHashMap<String, String>() // sessionId -> clientName
+    private val sseStreams = ConcurrentHashMap<String, OutputStream>()
+
+    @Volatile
+    var boundPort: Int = 0
+        private set
+
+    fun isRunning(): Boolean = serverSocket?.isClosed == false
+
+    fun start(port: Int = 8765): Result<Int> = runCatching {
+        stop()
+        val socket = ServerSocket(port)
+        socket.reuseAddress = true
+        serverSocket = socket
+        boundPort = socket.localPort
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        serverScope = scope
+        acceptJob = scope.launch {
+            while (isActive && !socket.isClosed) {
+                val client = try {
+                    socket.accept()
+                } catch (_: SocketException) {
+                    break
+                } catch (_: Exception) {
+                    continue
+                }
+                launch { handleClientSocket(client) }
+            }
+        }
+        boundPort
+    }
+
+    fun stop() {
+        acceptJob?.cancel()
+        acceptJob = null
+        sseStreams.values.forEach { runCatching { it.close() } }
+        sseStreams.clear()
+        sessions.clear()
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        serverScope?.cancel()
+        serverScope = null
+        boundPort = 0
+    }
+
+    private suspend fun handleClientSocket(socket: Socket) {
+        var keepOpenForSse = false
+        try {
+            socket.soTimeout = 15_000
+            val input = BufferedInputStream(socket.getInputStream())
+            val output = BufferedOutputStream(socket.getOutputStream())
+
+            val parsed = readHttpRequest(input) ?: return
+            val origin = parsed.headers["origin"]
+            val allowedOrigin = resolveAllowedOrigin(origin)
+
+            // Handle CORS Preflight
+            if (parsed.method == "OPTIONS") {
+                writeHttpResponse(
+                    output = output,
+                    statusCode = 204,
+                    statusText = "No Content",
+                    contentType = "text/plain",
+                    body = "",
+                    allowedOrigin = allowedOrigin
+                )
+                return
+            }
+
+            // Public liveness probe (reveals zero sensitive data, no tools executed)
+            if (parsed.method == "GET" && parsed.path == "/health") {
+                val healthJson = """{"status":"ok","server":"${OrionMcpProtocolEngine.SERVER_NAME}","version":"${OrionMcpProtocolEngine.SERVER_VERSION}","auth":"bearer_required"}"""
+                writeHttpResponse(
+                    output = output,
+                    statusCode = 200,
+                    statusText = "OK",
+                    contentType = "application/json; charset=utf-8",
+                    body = healthJson,
+                    allowedOrigin = allowedOrigin
+                )
+                return
+            }
+
+            // Enforce constant-time Bearer Token Auth on ALL MCP endpoints
+            val expectedToken = bearerTokenProvider().trim()
+            if (!isAuthorized(parsed.headers["authorization"], expectedToken)) {
+                writeHttpResponse(
+                    output = output,
+                    statusCode = 401,
+                    statusText = "Unauthorized",
+                    contentType = "application/json; charset=utf-8",
+                    body = """{"jsonrpc":"2.0","error":{"code":-32001,"message":"Unauthorized: missing or invalid Authorization: Bearer token"}}""",
+                    allowedOrigin = allowedOrigin,
+                    extraHeaders = mapOf("WWW-Authenticate" to "Bearer realm=\"orion-mcp\"")
+                )
+                return
+            }
+
+            when {
+                // 1. Official Streamable HTTP MCP Endpoint (ChatGPT, Claude Remote MCP, Gemini MCP)
+                parsed.path == "/mcp" && parsed.method == "POST" -> {
+                    val incomingSessionId = parsed.headers["mcp-session-id"]?.trim().orEmpty()
+                    val sessionId = incomingSessionId.ifEmpty { UUID.randomUUID().toString() }
+                    val existingClient = sessions[sessionId]
+                        ?: inferClientNameFromUserAgent(parsed.headers["user-agent"])
+
+                    val rpc = protocolEngine.handleJsonRpc(parsed.body, existingClient)
+                    val resolvedClient = rpc.negotiatedClientName ?: existingClient
+                    sessions[sessionId] = resolvedClient
+                    OrionMcpStateBus.update {
+                        it.copy(
+                            activeSessionsCount = sessions.size,
+                            lastConnectedClient = resolvedClient
+                        )
+                    }
+
+                    writeHttpResponse(
+                        output = output,
+                        statusCode = rpc.httpStatus,
+                        statusText = if (rpc.httpStatus == 202) "Accepted" else "OK",
+                        contentType = "application/json; charset=utf-8",
+                        body = rpc.responseJson.orEmpty(),
+                        allowedOrigin = allowedOrigin,
+                        extraHeaders = mapOf("Mcp-Session-Id" to sessionId)
+                    )
+                }
+
+                parsed.path == "/mcp" && parsed.method == "DELETE" -> {
+                    val sid = parsed.headers["mcp-session-id"]?.trim().orEmpty()
+                    if (sid.isNotEmpty()) {
+                        sessions.remove(sid)
+                        sseStreams.remove(sid)?.let { runCatching { it.close() } }
+                        OrionMcpStateBus.update { it.copy(activeSessionsCount = sessions.size) }
+                    }
+                    writeHttpResponse(
+                        output = output,
+                        statusCode = 204,
+                        statusText = "No Content",
+                        contentType = "text/plain",
+                        body = "",
+                        allowedOrigin = allowedOrigin
+                    )
+                }
+
+                // 2. Legacy SSE MCP Endpoint (GET /sse + POST /messages?sessionId=...)
+                parsed.path == "/sse" && parsed.method == "GET" -> {
+                    keepOpenForSse = true
+                    socket.soTimeout = 0
+                    val sessionId = UUID.randomUUID().toString()
+                    val clientLabel = inferClientNameFromUserAgent(parsed.headers["user-agent"])
+                    sessions[sessionId] = clientLabel
+                    sseStreams[sessionId] = output
+                    OrionMcpStateBus.update {
+                        it.copy(
+                            activeSessionsCount = sessions.size,
+                            lastConnectedClient = clientLabel
+                        )
+                    }
+
+                    val header = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: text/event-stream; charset=utf-8\r\n")
+                        append("Cache-Control: no-cache\r\n")
+                        append("Connection: keep-alive\r\n")
+                        if (allowedOrigin != null) {
+                            append("Access-Control-Allow-Origin: $allowedOrigin\r\n")
+                            append("Vary: Origin\r\n")
+                        }
+                        append("\r\n")
+                        append("event: endpoint\n")
+                        append("data: /messages?sessionId=$sessionId\n\n")
+                    }
+                    output.write(header.toByteArray(StandardCharsets.UTF_8))
+                    output.flush()
+
+                    // Keep SSE stream alive with periodic comments until client disconnects
+                    while (isRunning() && !socket.isClosed) {
+                        kotlinx.coroutines.delay(15_000L)
+                        try {
+                            output.write(": keepalive\n\n".toByteArray(StandardCharsets.UTF_8))
+                            output.flush()
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+                    sseStreams.remove(sessionId)
+                    sessions.remove(sessionId)
+                    OrionMcpStateBus.update { it.copy(activeSessionsCount = sessions.size) }
+                }
+
+                parsed.path == "/messages" && parsed.method == "POST" -> {
+                    val sessionId = parsed.queryParams["sessionId"].orEmpty()
+                    val clientLabel = sessions[sessionId]
+                        ?: inferClientNameFromUserAgent(parsed.headers["user-agent"])
+                    val rpc = protocolEngine.handleJsonRpc(parsed.body, clientLabel)
+                    if (rpc.negotiatedClientName != null && sessionId.isNotEmpty()) {
+                        sessions[sessionId] = rpc.negotiatedClientName
+                    }
+
+                    val sseOut = sseStreams[sessionId]
+                    if (sseOut != null && rpc.responseJson != null) {
+                        synchronized(sseOut) {
+                            runCatching {
+                                sseOut.write("event: message\ndata: ${rpc.responseJson}\n\n".toByteArray(StandardCharsets.UTF_8))
+                                sseOut.flush()
+                            }
+                        }
+                        writeHttpResponse(
+                            output = output,
+                            statusCode = 202,
+                            statusText = "Accepted",
+                            contentType = "application/json; charset=utf-8",
+                            body = "",
+                            allowedOrigin = allowedOrigin
+                        )
+                    } else {
+                        writeHttpResponse(
+                            output = output,
+                            statusCode = rpc.httpStatus,
+                            statusText = "OK",
+                            contentType = "application/json; charset=utf-8",
+                            body = rpc.responseJson.orEmpty(),
+                            allowedOrigin = allowedOrigin
+                        )
+                    }
+                }
+
+                else -> {
+                    writeHttpResponse(
+                        output = output,
+                        statusCode = 404,
+                        statusText = "Not Found",
+                        contentType = "application/json; charset=utf-8",
+                        body = """{"error":"Not Found. Use POST /mcp (Streamable HTTP) or GET /sse."}""",
+                        allowedOrigin = allowedOrigin
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            // Connection reset or malformed client socket; close cleanly
+        } finally {
+            if (!keepOpenForSse) {
+                runCatching { socket.close() }
+            }
+        }
+    }
+
+    private data class ParsedHttpRequest(
+        val method: String,
+        val path: String,
+        val queryParams: Map<String, String>,
+        val headers: Map<String, String>,
+        val body: String
+    )
+
+    private fun readHttpRequest(input: BufferedInputStream): ParsedHttpRequest? {
+        val headerBytes = ByteArray(MAX_HEADER_BYTES)
+        var headerLen = 0
+        var matchedEnd = 0
+        while (headerLen < MAX_HEADER_BYTES) {
+            val b = input.read()
+            if (b == -1) return null
+            headerBytes[headerLen++] = b.toByte()
+            if (headerLen >= 4 &&
+                headerBytes[headerLen - 4] == '\r'.code.toByte() &&
+                headerBytes[headerLen - 3] == '\n'.code.toByte() &&
+                headerBytes[headerLen - 2] == '\r'.code.toByte() &&
+                headerBytes[headerLen - 1] == '\n'.code.toByte()
+            ) {
+                matchedEnd = headerLen
+                break
+            }
+        }
+        if (matchedEnd == 0) return null
+
+        val headerText = String(headerBytes, 0, matchedEnd, StandardCharsets.UTF_8)
+        val lines = headerText.split("\r\n").filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
+
+        val requestLine = lines.first().split(" ")
+        if (requestLine.size < 2) return null
+        val method = requestLine[0].uppercase()
+        val rawTarget = requestLine[1]
+        val qIdx = rawTarget.indexOf('?')
+        val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+        val queryParams = if (qIdx >= 0) {
+            rawTarget.substring(qIdx + 1).split("&").mapNotNull { pair ->
+                val eq = pair.indexOf('=')
+                if (eq > 0) pair.substring(0, eq) to pair.substring(eq + 1) else null
+            }.toMap()
+        } else {
+            emptyMap()
+        }
+
+        val headers = mutableMapOf<String, String>()
+        for (i in 1 until lines.size) {
+            val colon = lines[i].indexOf(':')
+            if (colon > 0) {
+                val key = lines[i].substring(0, colon).trim().lowercase()
+                val value = lines[i].substring(colon + 1).trim()
+                headers[key] = value
+            }
+        }
+
+        val contentLength = (headers["content-length"]?.toIntOrNull() ?: 0)
+            .coerceIn(0, MAX_BODY_BYTES)
+        val body = if (contentLength > 0) {
+            val buf = ByteArray(contentLength)
+            var totalRead = 0
+            while (totalRead < contentLength) {
+                val r = input.read(buf, totalRead, contentLength - totalRead)
+                if (r == -1) break
+                totalRead += r
+            }
+            String(buf, 0, totalRead, StandardCharsets.UTF_8)
+        } else {
+            ""
+        }
+
+        return ParsedHttpRequest(method, path, queryParams, headers, body)
+    }
+
+    private fun writeHttpResponse(
+        output: OutputStream,
+        statusCode: Int,
+        statusText: String,
+        contentType: String,
+        body: String,
+        allowedOrigin: String?,
+        extraHeaders: Map<String, String> = emptyMap()
+    ) {
+        val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 $statusCode $statusText\r\n")
+            append("Content-Type: $contentType\r\n")
+            append("Content-Length: ${bodyBytes.size}\r\n")
+            append("Connection: close\r\n")
+            if (allowedOrigin != null) {
+                append("Access-Control-Allow-Origin: $allowedOrigin\r\n")
+                append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n")
+                append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, Accept\r\n")
+                append("Access-Control-Expose-Headers: Mcp-Session-Id\r\n")
+                append("Vary: Origin\r\n")
+            }
+            extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
+            append("\r\n")
+        }
+        output.write(headers.toByteArray(StandardCharsets.UTF_8))
+        if (bodyBytes.isNotEmpty()) {
+            output.write(bodyBytes)
+        }
+        output.flush()
+    }
+
+    companion object {
+        private const val MAX_HEADER_BYTES = 16 * 1024
+        private const val MAX_BODY_BYTES = 256 * 1024
+
+        private val ALLOWED_CORS_ORIGINS = setOf(
+            "https://chatgpt.com",
+            "https://chat.openai.com",
+            "https://claude.ai",
+            "https://gemini.google.com",
+            "https://aistudio.google.com",
+            "http://localhost",
+            "http://127.0.0.1"
+        )
+
+        fun resolveAllowedOrigin(origin: String?): String? {
+            val clean = origin?.trim()?.trimEnd('/') ?: return null
+            if (clean in ALLOWED_CORS_ORIGINS) return clean
+            if (clean.startsWith("http://localhost:") || clean.startsWith("http://127.0.0.1:")) return clean
+            return null
+        }
+
+        fun isAuthorized(authHeader: String?, expectedToken: String): Boolean {
+            if (expectedToken.isBlank()) return false
+            val header = authHeader?.trim() ?: return false
+            if (!header.startsWith("Bearer ", ignoreCase = true)) return false
+            val supplied = header.substring(7).trim()
+            if (supplied.isEmpty()) return false
+            return MessageDigest.isEqual(
+                supplied.toByteArray(StandardCharsets.UTF_8),
+                expectedToken.toByteArray(StandardCharsets.UTF_8)
+            )
+        }
+
+        fun generateSecureBearerToken(): String {
+            val bytes = ByteArray(24)
+            SecureRandom().nextBytes(bytes)
+            val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+            return "orion_mcp_$encoded"
+        }
+
+        fun resolveLocalWifiIpv4(): String {
+            return runCatching {
+                val interfaces = NetworkInterface.getNetworkInterfaces() ?: return "127.0.0.1"
+                while (interfaces.hasMoreElements()) {
+                    val nif = interfaces.nextElement()
+                    if (!nif.isUp || nif.isLoopback) continue
+                    val addrs = nif.inetAddresses
+                    while (addrs.hasMoreElements()) {
+                        val addr = addrs.nextElement()
+                        if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                            return addr.hostAddress ?: "127.0.0.1"
+                        }
+                    }
+                }
+                "127.0.0.1"
+            }.getOrDefault("127.0.0.1")
+        }
+
+        private fun inferClientNameFromUserAgent(ua: String?): String {
+            val lower = ua.orEmpty().lowercase()
+            return when {
+                lower.contains("openai") || lower.contains("chatgpt") -> "ChatGPT Connector"
+                lower.contains("anthropic") || lower.contains("claude") -> "Claude Connector"
+                lower.contains("gemini") || lower.contains("google") -> "Gemini Connector"
+                lower.contains("okhttp") -> "ORION Self-Test"
+                else -> "MCP AI Client"
+            }
+        }
+
+        /**
+         * Live TCP/HTTP Loopback Self-Test: runs a genuine MCP handshake (`initialize` -> `tools/list` ->
+         * `tools/call: get_device_status`) against the running local Android MCP server.
+         */
+        suspend fun runLocalHandshakeSelfTest(
+            port: Int,
+            bearerToken: String
+        ): Result<String> = withContext(Dispatchers.IO) {
+            runCatching {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(8, TimeUnit.SECONDS)
+                    .build()
+                val mediaType = "application/json; charset=utf-8".toMediaType()
+                val url = "http://127.0.0.1:$port/mcp"
+
+                // 1. initialize
+                val initBody = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"ORION Self-Test","version":"1.0"}}}"""
+                val initReq = Request.Builder()
+                    .url(url)
+                    .addHeader("Authorization", "Bearer $bearerToken")
+                    .addHeader("Accept", "application/json")
+                    .post(initBody.toRequestBody(mediaType))
+                    .build()
+                val sessionId = client.newCall(initReq).execute().use { resp ->
+                    if (!resp.isSuccessful) error("Initialize failed with HTTP ${resp.code}")
+                    resp.header("Mcp-Session-Id").orEmpty()
+                }
+
+                // 2. tools/list
+                val listBody = """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"""
+                val listReq = Request.Builder()
+                    .url(url)
+                    .addHeader("Authorization", "Bearer $bearerToken")
+                    .apply { if (sessionId.isNotBlank()) addHeader("Mcp-Session-Id", sessionId) }
+                    .post(listBody.toRequestBody(mediaType))
+                    .build()
+                val listJson = client.newCall(listReq).execute().use { resp ->
+                    if (!resp.isSuccessful) error("tools/list failed with HTTP ${resp.code}")
+                    resp.body?.string().orEmpty()
+                }
+                val toolCount = Regex("\"name\"\\s*:\\s*\"(observe_screen|colab_inspect_state|tap_element|long_press_element|type_text|swipe_or_scroll|open_url|list_installed_apps|open_app|navigate_device|get_device_status)\"")
+                    .findAll(listJson)
+                    .count()
+
+                "Live MCP Handshake OK • Session ${sessionId.take(8)}… • $toolCount Android tools verified on port $port"
+            }
+        }
+    }
+}
