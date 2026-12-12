@@ -219,7 +219,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                         selectedModelDisplay = "OpenAI • $resolvedModel",
                         activeProviderId = BridgeProviderType.OPENAI.id,
                         serverThreadPointer = pointerLabel,
-                        chatHistoryPolicyLabel = "History on OpenAI Servers Only"
+                        chatHistoryPolicyLabel = "OpenAI History Only (Zero Local DB)"
                     )
                 }
                 OrionOverlayService.syncTelemetry(appContext)
@@ -229,9 +229,9 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             combine(commandCenterState, bridgeSessionState) { cmd, session -> cmd to session }
                 .collect { (cmd, session) ->
-                    val pointer = session.lastProviderResponseId?.ifBlank { null }
-                        ?: session.providerConversationId?.ifBlank { null }
-                        ?: "New OpenAI Thread"
+                    val pointer = session.lastProviderResponseId.ifBlank {
+                        session.providerConversationId.ifBlank { "New OpenAI Thread" }
+                    }
                     val isActiveLoop = cmd.phase in setOf(
                         AgentLoopPhase.OBSERVING,
                         AgentLoopPhase.UNDERSTANDING,

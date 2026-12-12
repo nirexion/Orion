@@ -186,8 +186,8 @@ class OpenAiResponsesAdapter(
             }
         }
 
-        if (completedResponseMap != null) {
-            return parseResponsesApiMap(completedResponseMap!!, turn, config).copy(usedStreaming = true)
+        completedResponseMap?.let { completed ->
+            return parseResponsesApiMap(completed, turn, config).copy(usedStreaming = true)
         }
 
         val combined = if (toolArgsBuffer.isNotEmpty()) toolArgsBuffer.toString() else textBuffer.toString()

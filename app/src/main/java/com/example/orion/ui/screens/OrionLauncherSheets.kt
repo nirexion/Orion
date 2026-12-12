@@ -156,7 +156,7 @@ fun OpenAiVaultBottomSheet(
                             color = OrionStatusVerified
                         )
                         Text(
-                            text = "Active Pointer: ${bridgeSession.lastProviderResponseId ?: "None yet"} • Zero local chat transcripts stored.",
+                            text = "Active Pointer: ${bridgeSession.lastProviderResponseId.ifBlank { "None yet" }} • Zero local chat transcripts stored.",
                             style = MaterialTheme.typography.bodySmall,
                             color = OrionTextSecondary
                         )

@@ -166,9 +166,9 @@ fun OrionMinimalLauncherScreen(
         AgentLoopPhase.RECOVERING
     )
 
-    val serverPointer = bridgeSession.lastProviderResponseId?.ifBlank { null }
-        ?: bridgeSession.providerConversationId?.ifBlank { null }
-        ?: "New Thread"
+    val serverPointer = bridgeSession.lastProviderResponseId.ifBlank {
+        bridgeSession.providerConversationId.ifBlank { "New Thread" }
+    }
 
     Box(
         modifier = Modifier

@@ -37,7 +37,7 @@ data class OverlayBridgeState(
     val activeProviderId: String = "OPENAI",
     val activeProfile: String = "AUTONOMOUS",
     val serverThreadPointer: String = "New OpenAI Thread",
-    val chatHistoryPolicyLabel: String = "History on OpenAI Servers Only",
+    val chatHistoryPolicyLabel: String = "OpenAI History Only (Zero Local DB)",
     val taskStatusText: String = "Standby • Ready over Google Colab",
     val lastMiniChatReply: String = "Tap Send Screen or Run Loop while Google Colab is open.",
     val isLoopActive: Boolean = false,
