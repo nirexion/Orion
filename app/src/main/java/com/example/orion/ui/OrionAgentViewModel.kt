@@ -22,9 +22,14 @@ import com.example.orion.bridge.ConversationBridgeManager
 import com.example.orion.bridge.ConversationOwnershipMode
 import com.example.orion.bridge.ObservationCaptureMode
 import com.example.orion.bridge.ProviderBridgeSessionState
+import com.example.orion.bridge.ProviderHealthStatus
 import com.example.orion.bridge.ScreenshotRetentionPolicy
+import com.example.orion.core.AutonomyLevel
 import com.example.orion.core.CommandCenterUiState
 import com.example.orion.core.OrionSecureCredentialVault
+import com.example.orion.core.OrionWorkflowController
+import com.example.orion.core.OrionWorkflowRuntimeBus
+import com.example.orion.core.OrionWorkflowRuntimeSnapshot
 import com.example.orion.mcp.AndroidMcpToolExecutor
 import com.example.orion.mcp.InstalledLaunchableApp
 import com.example.orion.mcp.McpServerRuntimeState
@@ -32,6 +37,10 @@ import com.example.orion.mcp.OrionMcpHttpServer
 import com.example.orion.mcp.OrionMcpServerService
 import com.example.orion.mcp.OrionMcpStateBus
 import com.example.orion.orchestrator.OrionTaskOrchestrator
+import com.example.orion.reasoning.AiProviderConfig
+import com.example.orion.spike.HttpSpikeAdapter
+import com.example.orion.spike.SpikeConfig
+import com.example.orion.spike.SpikeHealthResult
 import com.example.orion.spike.SpikeWorkspaceSnapshot
 import com.example.orion.update.InAppUpdateUiState
 import com.example.orion.update.OrionInAppUpdateBus
@@ -149,13 +158,34 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     private val _selfTestResult = MutableStateFlow<String?>(null)
     val selfTestResult: StateFlow<String?> = _selfTestResult.asStateFlow()
 
+    private val _isProbingExternalConnectivity = MutableStateFlow(false)
+    val isProbingExternalConnectivity: StateFlow<Boolean> = _isProbingExternalConnectivity.asStateFlow()
+
+    private val _externalConnectivityResult = MutableStateFlow<String?>(null)
+    val externalConnectivityResult: StateFlow<String?> = _externalConnectivityResult.asStateFlow()
+
+    private val _isCheckingProviderHealth = MutableStateFlow(false)
+    val isCheckingProviderHealth: StateFlow<Boolean> = _isCheckingProviderHealth.asStateFlow()
+
+    private val _providerHealthStatus = MutableStateFlow<ProviderHealthStatus?>(null)
+    val providerHealthStatus: StateFlow<ProviderHealthStatus?> = _providerHealthStatus.asStateFlow()
+
+    private val _isCheckingSpikeHealth = MutableStateFlow(false)
+    val isCheckingSpikeHealth: StateFlow<Boolean> = _isCheckingSpikeHealth.asStateFlow()
+
+    private val _spikeHealthResult = MutableStateFlow<SpikeHealthResult?>(null)
+    val spikeHealthResult: StateFlow<SpikeHealthResult?> = _spikeHealthResult.asStateFlow()
+
     private val _toastBanner = MutableStateFlow<String?>(null)
     val toastBanner: StateFlow<String?> = _toastBanner.asStateFlow()
+
+    private val spikeAdapter = HttpSpikeAdapter()
 
     val userPreferences: StateFlow<OrionUserPreferences> = prefsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), OrionUserPreferences())
 
     val mcpState: StateFlow<McpServerRuntimeState> = OrionMcpStateBus.state
+    val workflowRuntimeSnapshot: StateFlow<OrionWorkflowRuntimeSnapshot> = OrionWorkflowRuntimeBus.snapshot
     val bridgeSessionState: StateFlow<ProviderBridgeSessionState> = bridgeManager.sessionState
     val commandCenterState: StateFlow<CommandCenterUiState> = orchestrator.commandCenterState
     val spikeWorkspace: StateFlow<SpikeWorkspaceSnapshot> = orchestrator.spikeWorkspace
@@ -163,6 +193,39 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     val visionState: StateFlow<VisionPerceptionState> = OrionVisionStateHolder.state
     val overlayState: StateFlow<OverlayBridgeState> = OrionOverlayBus.state
     val inAppUpdateState: StateFlow<InAppUpdateUiState> = OrionInAppUpdateBus.state
+
+    private val workflowController = object : OrionWorkflowController {
+        override fun startWorkflow(
+            goal: String,
+            maxSteps: Int,
+            providerOverride: String?
+        ): OrionWorkflowRuntimeSnapshot {
+            val overrideType = providerOverride?.let { BridgeProviderType.fromId(it) }
+            val cfg = buildActiveBridgeProviderConfig(overrideType)
+            orchestrator.launchLiveAiControlledBridgeSession(
+                objective = goal,
+                bridgeConfig = cfg,
+                maxTurns = maxSteps,
+                maxRetries = userPreferences.value.maxRetryLimit
+            )
+            return OrionWorkflowRuntimeBus.snapshot.value
+        }
+
+        override fun stopWorkflow(workflowId: String?, reason: String): OrionWorkflowRuntimeSnapshot {
+            orchestrator.triggerEmergencyStop()
+            val updated = OrionWorkflowRuntimeBus.snapshot.value.copy(
+                state = "STOPPED",
+                updatedAtMs = System.currentTimeMillis(),
+                finalResult = reason
+            )
+            OrionWorkflowRuntimeBus.publish(updated)
+            return updated
+        }
+
+        override fun getWorkflowStatus(workflowId: String?): OrionWorkflowRuntimeSnapshot {
+            return OrionWorkflowRuntimeBus.snapshot.value
+        }
+    }
 
     val persistedMissions: StateFlow<List<AgentTaskEntity>> = dao.observeAgentTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -194,6 +257,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         refreshInstalledAppsList()
+        OrionWorkflowRuntimeBus.attachController(workflowController)
 
         OrionEmergencyStopBus.onEmergencyStopRequested = {
             triggerMcpEmergencyStop()
@@ -216,12 +280,31 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             orchestrator.refreshLiveObservationNow(requestVisualFrame = true)
         }
 
-        // Sync DataStore preferences -> Vision & MCP State Bus
+        // Sync DataStore preferences -> Vision, Orchestrator, Bridge & MCP State Bus
         viewModelScope.launch {
             userPreferences.collect { prefs ->
                 val obsMode = ObservationCaptureMode.fromCode(prefs.observationCaptureMode)
                 val retPolicy = ScreenshotRetentionPolicy.fromCode(prefs.screenshotRetentionPolicy)
                 OrionVisionStateHolder.configurePolicies(obsMode, retPolicy)
+                val autonomy = AutonomyLevel.fromLevel(prefs.autonomyLevel)
+                orchestrator.updateAutonomyLevel(autonomy)
+                orchestrator.updateSpikeConfig(
+                    colabUrl = prefs.colabNotebookUrl,
+                    driveRootPath = prefs.spikeDriveRootPath,
+                    preserveWeights = prefs.preserveOriginalWeightsLock
+                )
+                val providerType = BridgeProviderType.fromId(prefs.reasoningProviderId)
+                val ownership = runCatching {
+                    ConversationOwnershipMode.valueOf(prefs.conversationOwnershipMode)
+                }.getOrDefault(ConversationOwnershipMode.PROVIDER_API_MANAGED)
+                bridgeManager.hydrateFromPreferences(
+                    providerType = providerType,
+                    modelId = prefs.reasoningModelId,
+                    ownershipMode = ownership,
+                    hasApiKey = credentialVault.hasApiKey(providerType.id),
+                    savedConversationId = prefs.providerConversationId,
+                    savedLastResponseId = prefs.lastProviderResponseId
+                )
                 OrionMcpStateBus.update {
                     it.copy(
                         port = if (it.isRunning) it.port else prefs.mcpServerPort,
@@ -230,7 +313,8 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                         publicTunnelUrl = prefs.mcpPublicTunnelUrl,
                         scopeMode = prefs.mcpScopeMode,
                         targetAppPackage = prefs.mcpTargetAppPackage,
-                        targetAppLabel = prefs.mcpTargetAppLabel
+                        targetAppLabel = prefs.mcpTargetAppLabel,
+                        autonomyLevel = prefs.autonomyLevel
                     )
                 }
             }
@@ -578,49 +662,322 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         _toastBanner.value = "Temporary screenshot cache cleared."
     }
 
-    // Legacy compatibility helpers retained so older unused screens/tests continue to compile cleanly
+    fun buildActiveBridgeProviderConfig(
+        overrideType: BridgeProviderType? = null
+    ): BridgeProviderConfig {
+        val prefs = userPreferences.value
+        val provider = overrideType ?: BridgeProviderType.fromId(prefs.reasoningProviderId)
+        val modelId = when {
+            provider == BridgeProviderType.SPIKE -> prefs.spikeModelId
+            overrideType != null && overrideType.id != prefs.reasoningProviderId -> overrideType.defaultModel
+            else -> prefs.reasoningModelId.ifBlank { provider.defaultModel }
+        }
+        val endpoint = when {
+            provider == BridgeProviderType.SPIKE -> prefs.spikeEndpointUrl
+            overrideType != null && overrideType.id != prefs.reasoningProviderId -> overrideType.defaultEndpoint
+            else -> prefs.reasoningEndpointUrl.ifBlank { provider.defaultEndpoint }
+        }
+        val ownership = runCatching {
+            ConversationOwnershipMode.valueOf(prefs.conversationOwnershipMode)
+        }.getOrDefault(ConversationOwnershipMode.PROVIDER_API_MANAGED)
+        return BridgeProviderConfig(
+            providerType = provider,
+            modelId = modelId,
+            endpointUrl = endpoint,
+            apiKey = credentialVault.getApiKey(provider.id),
+            ownershipMode = ownership,
+            enableStreaming = prefs.enableStreamingResponses,
+            contextTokenLimit = prefs.spikeContextTokenLimit,
+            allowExternalScreenTransmission = prefs.allowExternalScreenTransmission
+        )
+    }
+
+    fun setAutonomyLevel(level: Int) {
+        val clamped = level.coerceIn(0, 4)
+        viewModelScope.launch(Dispatchers.IO) {
+            prefsStore.setAutonomyLevel(clamped)
+            val resolved = AutonomyLevel.fromLevel(clamped)
+            orchestrator.updateAutonomyLevel(resolved)
+            _toastBanner.value = "Autonomy set to ${resolved.title}"
+        }
+    }
+
+    fun setAllowExternalScreenTransmission(allowed: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefsStore.setAllowExternalScreenTransmission(allowed)
+            _toastBanner.value = if (allowed) {
+                "External cloud AI screen transmission enabled (passwords/MFA remain redacted)."
+            } else {
+                "External cloud AI screen transmission blocked — local SPIKE/Ollama still allowed."
+            }
+        }
+    }
+
+    fun setThemeMode(mode: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefsStore.setThemeMode(mode)
+        }
+    }
+
+    fun probeExternalMcpConnectivity() {
+        viewModelScope.launch {
+            _isProbingExternalConnectivity.value = true
+            val url = mcpState.value.effectiveConnectorUrl
+            val token = _mcpPairingToken.value
+            val result = OrionMcpHttpServer.probeExternalEndpointReachability(url, token)
+            _isProbingExternalConnectivity.value = false
+            result.onSuccess { msg ->
+                _externalConnectivityResult.value = msg
+                _toastBanner.value = msg
+            }.onFailure { err ->
+                val msg = "External probe failed for $url: ${err.localizedMessage ?: "Unreachable"}"
+                _externalConnectivityResult.value = msg
+                _toastBanner.value = msg
+            }
+        }
+    }
+
+    fun saveSpikeInferenceConfig(
+        endpointUrl: String,
+        modelId: String,
+        contextTokenLimitInput: String,
+        apiKeyInput: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val limit = contextTokenLimitInput.trim().toIntOrNull()?.coerceIn(512, 32768) ?: 4096
+            prefsStore.setSpikeInferenceSettings(endpointUrl, modelId, limit)
+            if (apiKeyInput.isNotBlank()) {
+                credentialVault.saveApiKey(BridgeProviderType.SPIKE.id, apiKeyInput.trim())
+                _configuredProviders.value = credentialVault.listConfiguredProviders()
+            }
+            _toastBanner.value = "Saved SPIKE inference settings (${modelId.ifBlank { "spike-local" }})."
+        }
+    }
+
+    fun activateSpikeAsPrimaryProvider() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = userPreferences.value
+            prefsStore.setReasoningProvider(
+                providerId = BridgeProviderType.SPIKE.id,
+                modelId = prefs.spikeModelId,
+                endpointUrl = prefs.spikeEndpointUrl,
+                ownershipMode = ConversationOwnershipMode.PROVIDER_API_MANAGED,
+                enableStreaming = true
+            )
+            _toastBanner.value = "Active Reasoning Brain switched to SPIKE (${prefs.spikeModelId})."
+        }
+    }
+
+    fun checkSpikeHealth() {
+        viewModelScope.launch {
+            _isCheckingSpikeHealth.value = true
+            val prefs = userPreferences.value
+            val cfg = SpikeConfig(
+                endpointUrl = prefs.spikeEndpointUrl,
+                modelId = prefs.spikeModelId,
+                apiKey = credentialVault.getApiKey(BridgeProviderType.SPIKE.id),
+                contextTokenLimit = prefs.spikeContextTokenLimit,
+                preserveOriginalWeightsLock = prefs.preserveOriginalWeightsLock
+            )
+            val result = spikeAdapter.checkHealth(cfg)
+            _spikeHealthResult.value = result
+            _isCheckingSpikeHealth.value = false
+            _toastBanner.value = result.message
+        }
+    }
+
+    fun checkSelectedProviderHealth() {
+        viewModelScope.launch {
+            _isCheckingProviderHealth.value = true
+            val cfg = buildActiveBridgeProviderConfig()
+            val health = bridgeManager.checkProviderHealth(cfg)
+            _providerHealthStatus.value = health
+            _isCheckingProviderHealth.value = false
+            _toastBanner.value = health.message
+        }
+    }
+
+    fun launchAutonomousWorkflow(
+        goal: String,
+        providerOverride: BridgeProviderType? = null
+    ) {
+        val clean = goal.trim()
+        if (clean.isEmpty()) {
+            _toastBanner.value = "Enter an automation goal first."
+            return
+        }
+        val autonomy = AutonomyLevel.fromLevel(userPreferences.value.autonomyLevel)
+        if (autonomy == AutonomyLevel.LEVEL_0_OBSERVE_ONLY) {
+            _toastBanner.value = "Blocked by Level 0 (Observe Only). Raise Autonomy Level to run workflows."
+            return
+        }
+        val cfg = buildActiveBridgeProviderConfig(providerOverride)
+        orchestrator.launchLiveAiControlledBridgeSession(
+            objective = clean,
+            bridgeConfig = cfg,
+            maxTurns = autonomy.maxActionsPerWorkflow.coerceAtLeast(1),
+            maxRetries = userPreferences.value.maxRetryLimit
+        )
+        _toastBanner.value = "Workflow launched via ${cfg.providerType.displayName} (${autonomy.shortLabel})."
+    }
+
+    fun stopActiveWorkflow(reason: String = "Stopped by user") {
+        orchestrator.triggerEmergencyStop()
+        OrionWorkflowRuntimeBus.update {
+            it.copy(state = "STOPPED", updatedAtMs = System.currentTimeMillis(), finalResult = reason)
+        }
+        _toastBanner.value = "Active workflow stopped."
+    }
+
     fun selectTab(tab: OrionTab) { _currentTab.value = tab }
     fun updateMissionInput(text: String) { _missionInputText.value = text }
     fun refreshScreenObservation(requestVisualFrame: Boolean = true) =
         orchestrator.refreshLiveObservationNow(requestVisualFrame)
+
     fun observeAndSendToSelectedAi(customPrompt: String = "") {
-        _toastBanner.value = "Connect ChatGPT, Claude, or Gemini to ORION MCP Server and call observe_screen."
+        val cfg = buildActiveBridgeProviderConfig()
+        orchestrator.observeAndSendToSelectedAi(
+            objective = customPrompt.ifBlank { _missionInputText.value },
+            bridgeConfig = cfg
+        )
     }
-    fun launchLiveAiBridgeSession(customObjective: String? = null) = startMcpServer(true)
+
+    fun launchLiveAiBridgeSession(customObjective: String? = null) {
+        val goal = (customObjective ?: _missionInputText.value).trim()
+        if (goal.isBlank()) {
+            _toastBanner.value = "Enter an objective for the autonomous session."
+            return
+        }
+        launchAutonomousWorkflow(goal)
+    }
+
     fun handoffCurrentScreenToChatGptApp() = openOfficialAiConnector(AiConnectorTarget.CHATGPT)
-    fun planMissionFromInput(customObjective: String? = null) = startMcpServer(true)
-    fun planSpikeAutonomousMission() = startMcpServer(true)
-    fun planColabVerificationMission() = startMcpServer(true)
-    fun authorizeAndStartMission() = startMcpServer(true)
-    fun resumeMission(taskId: Long) = startMcpServer(true)
-    fun respondToApproval(approved: Boolean) = resolvePendingApproval(approved)
-    fun togglePauseResume() = toggleMcpPauseResume()
+
+    fun planMissionFromInput(customObjective: String? = null) {
+        val goal = (customObjective ?: _missionInputText.value).trim()
+        if (goal.isBlank()) return
+        val prefs = userPreferences.value
+        val provider = BridgeProviderType.fromId(prefs.reasoningProviderId)
+        orchestrator.generateMissionPlanPreview(
+            objective = goal,
+            providerConfig = AiProviderConfig(
+                providerId = provider.id,
+                displayName = provider.displayName,
+                modelId = prefs.reasoningModelId,
+                endpointUrl = prefs.reasoningEndpointUrl,
+                apiKey = credentialVault.getApiKey(provider.id)
+            ),
+            isColabVerificationCell = false
+        )
+    }
+
+    fun planSpikeAutonomousMission() {
+        planMissionFromInput("SPIKE LLM Colab teacher-student workspace inspection and safe checkpoint verification")
+    }
+
+    fun planColabVerificationMission() {
+        val prefs = userPreferences.value
+        val provider = BridgeProviderType.fromId(prefs.reasoningProviderId)
+        orchestrator.generateMissionPlanPreview(
+            objective = "Verify Google Colab GPU runtime and harmless Python cell execution",
+            providerConfig = AiProviderConfig(
+                providerId = provider.id,
+                displayName = provider.displayName,
+                modelId = prefs.reasoningModelId,
+                endpointUrl = prefs.reasoningEndpointUrl,
+                apiKey = credentialVault.getApiKey(provider.id)
+            ),
+            isColabVerificationCell = true
+        )
+    }
+
+    fun authorizeAndStartMission() {
+        val cfg = buildActiveBridgeProviderConfig()
+        orchestrator.authorizeAndLaunchDraftMission(
+            bridgeConfig = cfg,
+            maxRetries = userPreferences.value.maxRetryLimit
+        )
+    }
+
+    fun resumeMission(taskId: Long) {
+        val cfg = buildActiveBridgeProviderConfig()
+        orchestrator.resumePersistedMission(
+            taskId = taskId,
+            bridgeConfig = cfg,
+            maxRetries = userPreferences.value.maxRetryLimit
+        )
+    }
+
+    fun respondToApproval(approved: Boolean) {
+        resolvePendingApproval(approved)
+        orchestrator.respondToPendingApproval(approved)
+    }
+
+    fun togglePauseResume() {
+        toggleMcpPauseResume()
+        orchestrator.togglePauseResume()
+    }
+
     fun triggerEmergencyStop() = triggerMcpEmergencyStop()
     fun terminateActiveSession() = triggerMcpEmergencyStop()
+
     fun analyzeImportedScreenshot(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             OrionVisionStateHolder.analyzeImageUriWithMlKit(appContext, uri)
         }
     }
+
     fun updateObservationPolicies(captureMode: ObservationCaptureMode, retentionPolicy: ScreenshotRetentionPolicy) {
         viewModelScope.launch(Dispatchers.IO) { prefsStore.setObservationPolicies(captureMode, retentionPolicy) }
     }
+
     fun saveProviderConfig(
         providerId: String,
         modelId: String,
         endpointUrl: String,
         apiKeyInput: String,
-        ownershipMode: ConversationOwnershipMode,
-        enableStreaming: Boolean
+        ownershipMode: ConversationOwnershipMode = ConversationOwnershipMode.PROVIDER_API_MANAGED,
+        enableStreaming: Boolean = true
     ) {
-        _toastBanner.value = "ORION runs as a Zero-API-Key MCP Server for ChatGPT, Claude, and Gemini."
+        viewModelScope.launch(Dispatchers.IO) {
+            val provider = BridgeProviderType.fromId(providerId)
+            if (apiKeyInput.isNotBlank()) {
+                credentialVault.saveApiKey(provider.id, apiKeyInput.trim())
+                _configuredProviders.value = credentialVault.listConfiguredProviders()
+            }
+            prefsStore.setReasoningProvider(
+                providerId = provider.id,
+                modelId = modelId.trim().ifBlank { provider.defaultModel },
+                endpointUrl = endpointUrl.trim().ifBlank { provider.defaultEndpoint },
+                ownershipMode = ownershipMode,
+                enableStreaming = enableStreaming
+            )
+            if (provider == BridgeProviderType.SPIKE) {
+                prefsStore.setSpikeInferenceSettings(
+                    endpointUrl = endpointUrl.trim().ifBlank { provider.defaultEndpoint },
+                    modelId = modelId.trim().ifBlank { provider.defaultModel },
+                    contextTokenLimit = userPreferences.value.spikeContextTokenLimit
+                )
+            }
+            _toastBanner.value = "Saved ${provider.displayName} (${modelId.ifBlank { provider.defaultModel }})."
+        }
     }
-    fun clearProviderApiKey(providerId: String) = Unit
+
+    fun clearProviderApiKey(providerId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            credentialVault.clearApiKey(providerId.uppercase().trim())
+            _configuredProviders.value = credentialVault.listConfiguredProviders()
+            _toastBanner.value = "Removed Keystore API key for ${providerId.uppercase()}."
+        }
+    }
+
     fun saveSpikeSettings(colabUrl: String, driveRoot: String, maxRetries: Int, preserveWeightsLock: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             prefsStore.setSpikeConfiguration(colabUrl, driveRoot, maxRetries, preserveWeightsLock)
+            _toastBanner.value = "Saved SPIKE workspace & weight-protection lock."
         }
     }
+
     fun addManualMemoryNote(title: String, content: String) {
         if (title.isBlank() || content.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -629,18 +986,20 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                     category = "WORKFLOW",
                     title = title.trim(),
                     content = content.trim(),
-                    linkedModelId = "mcp-server",
-                    linkedProviderId = "MCP",
+                    linkedModelId = userPreferences.value.reasoningModelId,
+                    linkedProviderId = userPreferences.value.reasoningProviderId,
                     isPinned = true
                 )
             )
         }
     }
+
     fun deleteMemoryFact(factId: Long) {
         viewModelScope.launch(Dispatchers.IO) { dao.deleteMemoryFact(factId) }
     }
 
     override fun onCleared() {
+        OrionWorkflowRuntimeBus.detachController(workflowController)
         OrionEmergencyStopBus.onEmergencyStopRequested = null
         super.onCleared()
     }

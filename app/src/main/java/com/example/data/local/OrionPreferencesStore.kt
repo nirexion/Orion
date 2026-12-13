@@ -55,10 +55,17 @@ data class OrionUserPreferences(
     val mcpServerPort: Int = 8765,
     val mcpAddressName: String = "orion.open",
     val mcpPublicTunnelUrl: String = "",
-    val mcpRequireApprovalForSensitive: Boolean = false,
+    val mcpRequireApprovalForSensitive: Boolean = true,
     val mcpScopeMode: String = "ENTIRE_SCREEN", // "ENTIRE_SCREEN" or "SELECTED_APP"
     val mcpTargetAppPackage: String = "",
-    val mcpTargetAppLabel: String = ""
+    val mcpTargetAppLabel: String = "",
+    // Universal Automation Platform: Autonomy, Privacy Consent, Theme & Independent SPIKE LLM
+    val autonomyLevel: Int = 2, // 0..4
+    val allowExternalScreenTransmission: Boolean = false,
+    val themeMode: String = "DARK", // "DARK", "LIGHT", "SYSTEM"
+    val spikeEndpointUrl: String = "http://127.0.0.1:8000/v1/chat/completions",
+    val spikeModelId: String = "spike-local",
+    val spikeContextTokenLimit: Int = 4096
 )
 
 class OrionPreferencesStore(private val context: Context) {
@@ -94,6 +101,12 @@ class OrionPreferencesStore(private val context: Context) {
         val MCP_SCOPE_MODE = stringPreferencesKey("mcp_scope_mode")
         val MCP_TARGET_APP_PACKAGE = stringPreferencesKey("mcp_target_app_package")
         val MCP_TARGET_APP_LABEL = stringPreferencesKey("mcp_target_app_label")
+        val AUTONOMY_LEVEL = intPreferencesKey("autonomy_level")
+        val ALLOW_EXTERNAL_SCREEN_TRANSMISSION = booleanPreferencesKey("allow_external_screen_transmission")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val SPIKE_ENDPOINT_URL = stringPreferencesKey("spike_endpoint_url")
+        val SPIKE_MODEL_ID = stringPreferencesKey("spike_model_id")
+        val SPIKE_CONTEXT_TOKEN_LIMIT = intPreferencesKey("spike_context_token_limit")
     }
 
     val preferencesFlow: Flow<OrionUserPreferences> = context.orionDataStore.data.map { prefs ->
@@ -129,10 +142,17 @@ class OrionPreferencesStore(private val context: Context) {
             mcpServerPort = (prefs[Keys.MCP_SERVER_PORT] ?: 8765).coerceIn(1024, 65535),
             mcpAddressName = prefs[Keys.MCP_ADDRESS_NAME] ?: "orion.open",
             mcpPublicTunnelUrl = prefs[Keys.MCP_PUBLIC_TUNNEL_URL] ?: "",
-            mcpRequireApprovalForSensitive = prefs[Keys.MCP_REQUIRE_APPROVAL_SENSITIVE] ?: false,
+            mcpRequireApprovalForSensitive = prefs[Keys.MCP_REQUIRE_APPROVAL_SENSITIVE] ?: true,
             mcpScopeMode = prefs[Keys.MCP_SCOPE_MODE] ?: "ENTIRE_SCREEN",
             mcpTargetAppPackage = prefs[Keys.MCP_TARGET_APP_PACKAGE] ?: "",
-            mcpTargetAppLabel = prefs[Keys.MCP_TARGET_APP_LABEL] ?: ""
+            mcpTargetAppLabel = prefs[Keys.MCP_TARGET_APP_LABEL] ?: "",
+            autonomyLevel = (prefs[Keys.AUTONOMY_LEVEL] ?: 2).coerceIn(0, 4),
+            allowExternalScreenTransmission = prefs[Keys.ALLOW_EXTERNAL_SCREEN_TRANSMISSION] ?: false,
+            themeMode = prefs[Keys.THEME_MODE] ?: "DARK",
+            spikeEndpointUrl = prefs[Keys.SPIKE_ENDPOINT_URL]
+                ?: "http://127.0.0.1:8000/v1/chat/completions",
+            spikeModelId = prefs[Keys.SPIKE_MODEL_ID] ?: "spike-local",
+            spikeContextTokenLimit = (prefs[Keys.SPIKE_CONTEXT_TOKEN_LIMIT] ?: 4096).coerceIn(512, 32768)
         )
     }
 
@@ -280,6 +300,41 @@ class OrionPreferencesStore(private val context: Context) {
             prefs[Keys.MCP_SCOPE_MODE] = normalized
             prefs[Keys.MCP_TARGET_APP_PACKAGE] = if (normalized == "SELECTED_APP") targetAppPackage.trim() else ""
             prefs[Keys.MCP_TARGET_APP_LABEL] = if (normalized == "SELECTED_APP") targetAppLabel.trim() else ""
+        }
+    }
+
+    suspend fun setAutonomyLevel(level: Int) {
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.AUTONOMY_LEVEL] = level.coerceIn(0, 4)
+        }
+    }
+
+    suspend fun setAllowExternalScreenTransmission(allowed: Boolean) {
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.ALLOW_EXTERNAL_SCREEN_TRANSMISSION] = allowed
+        }
+    }
+
+    suspend fun setThemeMode(mode: String) {
+        val normalized = when (mode.uppercase().trim()) {
+            "LIGHT" -> "LIGHT"
+            "SYSTEM" -> "SYSTEM"
+            else -> "DARK"
+        }
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = normalized
+        }
+    }
+
+    suspend fun setSpikeInferenceSettings(
+        endpointUrl: String,
+        modelId: String,
+        contextTokenLimit: Int
+    ) {
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.SPIKE_ENDPOINT_URL] = endpointUrl.trim().ifBlank { "http://127.0.0.1:8000/v1/chat/completions" }
+            prefs[Keys.SPIKE_MODEL_ID] = modelId.trim().ifBlank { "spike-local" }
+            prefs[Keys.SPIKE_CONTEXT_TOKEN_LIMIT] = contextTokenLimit.coerceIn(512, 32768)
         }
     }
 }

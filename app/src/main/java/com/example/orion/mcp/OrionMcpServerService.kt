@@ -33,10 +33,13 @@ class OrionMcpServerService : Service() {
     private var httpServer: OrionMcpHttpServer? = null
 
     @Volatile
-    private var requireApprovalFlag: Boolean = false
+    private var requireApprovalFlag: Boolean = true
 
     @Volatile
     private var preserveWeightsFlag: Boolean = true
+
+    @Volatile
+    private var autonomyLevelValue: Int = 2
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,18 +74,22 @@ class OrionMcpServerService : Service() {
             val prefs = prefsStore.preferencesFlow.first()
             requireApprovalFlag = prefs.mcpRequireApprovalForSensitive
             preserveWeightsFlag = prefs.preserveOriginalWeightsLock
+            autonomyLevelValue = prefs.autonomyLevel
 
             // Keep live preferences synced while service runs
             launch {
                 prefsStore.preferencesFlow.collect { latest ->
                     requireApprovalFlag = latest.mcpRequireApprovalForSensitive
                     preserveWeightsFlag = latest.preserveOriginalWeightsLock
+                    autonomyLevelValue = latest.autonomyLevel
                     OrionMcpStateBus.update {
                         it.copy(
+                            addressName = latest.mcpAddressName,
                             publicTunnelUrl = latest.mcpPublicTunnelUrl,
                             scopeMode = latest.mcpScopeMode,
                             targetAppPackage = latest.mcpTargetAppPackage,
-                            targetAppLabel = latest.mcpTargetAppLabel
+                            targetAppLabel = latest.mcpTargetAppLabel,
+                            autonomyLevel = latest.autonomyLevel
                         )
                     }
                 }
@@ -97,10 +104,11 @@ class OrionMcpServerService : Service() {
                         emergencyStopped = false,
                         isPaused = false,
                         port = port,
-                        localLanIp = lanIp
+                        localLanIp = lanIp,
+                        autonomyLevel = autonomyLevelValue
                     )
                 }
-                updateNotification("MCP Live on :$port • ${OrionMcpStateBus.state.value.scopeDisplayLabel}")
+                updateNotification("MCP Live on :$port • L$autonomyLevelValue • ${OrionMcpStateBus.state.value.scopeDisplayLabel}")
                 return@launch
             }
 
@@ -112,7 +120,8 @@ class OrionMcpServerService : Service() {
                 dao = dao,
                 auditScope = serviceScope,
                 requireApprovalForSensitive = { requireApprovalFlag },
-                preserveOriginalWeightsLock = { preserveWeightsFlag }
+                preserveOriginalWeightsLock = { preserveWeightsFlag },
+                autonomyLevelProvider = { com.example.orion.core.AutonomyLevel.fromLevel(autonomyLevelValue) }
             )
             val protocol = OrionMcpProtocolEngine(executor)
             val server = OrionMcpHttpServer(

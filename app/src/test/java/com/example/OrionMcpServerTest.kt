@@ -130,19 +130,41 @@ class OrionMcpServerTest {
     }
 
     @Test
-    fun fullLiveMcpHandshakeListsAllTwelveToolsAndExecutesToolCalls() = runBlocking {
-        // 1. Live loopback self-test helper verifies initialize + all 12 tools
-        val selfTest = OrionMcpHttpServer.runLocalHandshakeSelfTest(port, token)
+    fun fullLiveMcpHandshakeListsAllFifteenToolsAndExecutesToolCalls() = runBlocking {
+        // 1. Live loopback self-test helper verifies initialize + all 15 required Android MCP tools
+        val selfTest = OrionMcpHttpServer.runLocalHandshakeSelfTest(port, token, "orion.open")
         assertTrue(selfTest.isSuccess)
-        assertTrue(selfTest.getOrThrow().contains("12 Android tools verified"))
+        val selfTestMsg = selfTest.getOrThrow()
+        assertTrue(selfTestMsg.contains("15/15 core Android MCP tools verified"))
 
-        // 2. Verify display-name resolution for Instagram -> com.instagram.android
+        // 2. Verify tools/list explicitly exposes every required canonical tool without duplicates
+        val listReq = Request.Builder()
+            .url("http://127.0.0.1:$port/mcp")
+            .addHeader("Authorization", "Bearer $token")
+            .post("""{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""".toRequestBody(jsonType))
+            .build()
+        val listJson = http.newCall(listReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            resp.body?.string().orEmpty()
+        }
+        val requiredTools = listOf(
+            "observe_screen", "tap_element", "long_press_element", "type_text",
+            "swipe", "swipe_or_scroll", "press_back", "open_app", "open_url",
+            "get_device_status", "get_installed_apps", "execute_workflow",
+            "stop_workflow", "get_workflow_status", "get_accessibility_tree"
+        )
+        requiredTools.forEach { toolName ->
+            val count = Regex("\"name\"\\s*:\\s*\"$toolName\"").findAll(listJson).count()
+            assertEquals("Expected exactly 1 canonical definition for tool $toolName", 1, count)
+        }
+
+        // 3. Verify display-name resolution for Instagram -> com.instagram.android
         assertEquals(
             "com.instagram.android",
             AndroidMcpToolExecutor.resolveAppPackageName("Instagram", emptyList())
         )
 
-        // 3. Execute live tools/call as ChatGPT Connector (open_app Instagram)
+        // 4. Execute live tools/call as ChatGPT Connector (open_app Instagram)
         val callBody = """
             {
               "jsonrpc": "2.0",
@@ -265,4 +287,111 @@ class OrionMcpServerTest {
             McpServerRuntimeState.buildEffectiveConnectorUrl("javascript:alert(1)", "192.168.1.25", 8765)
         )
     }
+
+    @Test
+    fun rateLimiterReturnsHttp429WithRetryAfterWhenQuotaExceeded() {
+        val limitedHandler = object : McpToolHandler {
+            override suspend fun executeTool(
+                toolName: String,
+                arguments: Map<String, Any?>,
+                clientName: String
+            ): McpToolResult = McpToolResult(listOf(mapOf("type" to "text", "text" to "ok")), false)
+
+            override suspend fun readResource(uri: String, clientName: String): Pair<String, String> =
+                "text/plain" to "ok"
+        }
+        val limitedServer = OrionMcpHttpServer(
+            protocolEngine = OrionMcpProtocolEngine(limitedHandler),
+            bearerTokenProvider = { token },
+            maxRequestsPerMinute = 3
+        )
+        val limitedPort = limitedServer.start(0).getOrThrow()
+        try {
+            val sessionHeader = "rate-limit-test-session"
+            val payload = """{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}"""
+            repeat(3) {
+                val req = Request.Builder()
+                    .url("http://127.0.0.1:$limitedPort/mcp")
+                    .addHeader("Authorization", "Bearer $token")
+                    .addHeader("Mcp-Session-Id", sessionHeader)
+                    .post(payload.toRequestBody(jsonType))
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    assertEquals(200, resp.code)
+                }
+            }
+            // 4th request within the same 60s window must be rejected with HTTP 429
+            val fourthReq = Request.Builder()
+                .url("http://127.0.0.1:$limitedPort/mcp")
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("Mcp-Session-Id", sessionHeader)
+                .post(payload.toRequestBody(jsonType))
+                .build()
+            http.newCall(fourthReq).execute().use { resp ->
+                assertEquals(429, resp.code)
+                assertNotNull(resp.header("Retry-After"))
+                val body = resp.body?.string().orEmpty()
+                assertTrue(body.contains("-32029"))
+            }
+        } finally {
+            limitedServer.stop()
+        }
+    }
+
+    @Test
+    fun sessionLifecycleMalformedJsonAndRestartWorkCleanly() {
+        // 1. Initialize creates a tracked session
+        val initReq = Request.Builder()
+            .url("http://127.0.0.1:$port/mcp")
+            .addHeader("Authorization", "Bearer $token")
+            .post("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"SPIKE","version":"1.0"}}}""".toRequestBody(jsonType))
+            .build()
+        val sessionId = http.newCall(initReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            resp.header("Mcp-Session-Id").orEmpty()
+        }
+        assertTrue(sessionId.isNotBlank())
+        assertTrue(server.activeSessionCount() >= 1)
+
+        // 2. Malformed JSON returns JSON-RPC -32700 parse error cleanly
+        val badJsonReq = Request.Builder()
+            .url("http://127.0.0.1:$port/mcp")
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Mcp-Session-Id", sessionId)
+            .post("{not valid json".toRequestBody(jsonType))
+            .build()
+        http.newCall(badJsonReq).execute().use { resp ->
+            assertEquals(400, resp.code)
+            assertTrue(resp.body?.string().orEmpty().contains("-32700"))
+        }
+
+        // 3. DELETE /mcp terminates the session
+        val deleteReq = Request.Builder()
+            .url("http://127.0.0.1:$port/mcp")
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Mcp-Session-Id", sessionId)
+            .delete()
+            .build()
+        http.newCall(deleteReq).execute().use { resp ->
+            assertEquals(204, resp.code)
+        }
+        assertEquals(0, server.activeSessionCount())
+
+        // 4. Clean stop and restart
+        server.stop()
+        assertFalse(server.isRunning())
+        port = server.start(0).getOrThrow()
+        assertTrue(server.isRunning())
+        assertTrue(port > 0)
+    }
+
+    @Test
+    fun externalReachabilityProbeReportsHonestFailureForUnreachableHost() = runBlocking {
+        val result = OrionMcpHttpServer.probeExternalEndpointReachability(
+            endpointUrl = "http://127.0.0.1:1/mcp",
+            bearerToken = token
+        )
+        assertTrue("Closed port must report unreachable failure honestly", result.isFailure)
+    }
 }
+

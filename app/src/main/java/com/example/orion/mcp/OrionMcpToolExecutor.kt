@@ -8,7 +8,10 @@ import com.example.data.local.AuditLogEntity
 import com.example.data.local.OrionDao
 import com.example.orion.accessibility.OrionAccessibilityStateBus
 import com.example.orion.core.ActionRiskLevel
+import com.example.orion.core.AutonomyLevel
 import com.example.orion.core.ComputerUseActionType
+import com.example.orion.core.OrionSafetyPolicyEvaluator
+import com.example.orion.core.OrionWorkflowRuntimeBus
 import com.example.orion.core.PlannedMissionStep
 import com.example.orion.engines.ActionValidationStatus
 import com.example.orion.engines.OrionActionEngine
@@ -31,17 +34,20 @@ data class InstalledLaunchableApp(
 
 /**
  * Real Android MCP Tool Executor.
- * Bridges incoming MCP `tools/call` requests from ChatGPT, Claude, or Gemini directly to
+ * Bridges incoming MCP `tools/call` requests from SPIKE, ChatGPT, Claude, or Gemini directly to
  * Android AccessibilityService, MediaProjection Vision, ML Kit OCR, ActionValidator,
- * Scope Guard (Entire Screen vs Selected App), and post-action Screen Verification.
- * Zero AI API keys and zero local chat storage.
+ * Autonomy Levels (0-4), Scope Guard, Workflow Controller, and post-action Screen Verification.
  */
 class AndroidMcpToolExecutor(
     private val context: Context,
     private val dao: OrionDao?,
     private val auditScope: CoroutineScope? = null,
-    private val requireApprovalForSensitive: () -> Boolean = { false },
-    private val preserveOriginalWeightsLock: () -> Boolean = { true }
+    private val requireApprovalForSensitive: () -> Boolean = { true },
+    private val preserveOriginalWeightsLock: () -> Boolean = { true },
+    private val autonomyLevelProvider: () -> AutonomyLevel = {
+        AutonomyLevel.fromLevel(OrionMcpStateBus.state.value.autonomyLevel)
+    },
+    private val toolTimeoutMs: Long = DEFAULT_TOOL_TIMEOUT_MS
 ) : McpToolHandler {
 
     private val observationEngine = OrionObservationEngine(context)
@@ -62,151 +68,218 @@ class AndroidMcpToolExecutor(
             )
         }
         return try {
-            when (toolName) {
-                "get_screen", "observe_screen" -> handleObserveScreen(arguments, clientName)
-                "colab_inspect_state" -> handleColabInspect(clientName)
-                "get_device_status" -> handleDeviceStatus(clientName)
-                "list_installed_apps" -> handleListInstalledApps(arguments, clientName)
-                "tap", "tap_element" -> {
-                    val label = listOf("target_text", "text", "label")
-                        .firstNotNullOfOrNull { (arguments[it] as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
-                        .orEmpty()
-                    handleValidatedStep(
-                        clientName = clientName,
-                        toolName = toolName,
-                        step = PlannedMissionStep(
-                            stepOrder = 1,
-                            title = "Tap ${label.ifBlank { "element" }}",
-                            rationale = "MCP $toolName from $clientName",
-                            actionType = ComputerUseActionType.CLICK_NODE,
-                            targetLabel = label,
-                            targetResourceId = (arguments["resource_id"] as? String).orEmpty().trim(),
-                            fallbackX = (arguments["x"] as? Number)?.toFloat(),
-                            fallbackY = (arguments["y"] as? Number)?.toFloat(),
-                            expectedPostCondition = (arguments["expected_change"] as? String).orEmpty().trim()
-                        )
-                    )
-                }
-                "long_press_element" -> handleValidatedStep(
-                    clientName = clientName,
-                    toolName = toolName,
-                    step = PlannedMissionStep(
-                        stepOrder = 1,
-                        title = "Long-press ${(arguments["target_text"] as? String).orEmpty().ifBlank { "element" }}",
-                        rationale = "MCP long_press_element from $clientName",
-                        actionType = ComputerUseActionType.LONG_PRESS,
-                        targetLabel = (arguments["target_text"] as? String).orEmpty().trim(),
-                        targetResourceId = (arguments["resource_id"] as? String).orEmpty().trim(),
-                        fallbackX = (arguments["x"] as? Number)?.toFloat(),
-                        fallbackY = (arguments["y"] as? Number)?.toFloat()
-                    )
-                )
-                "type_text" -> {
-                    val text = (arguments["text"] as? String).orEmpty()
-                    val field = ((arguments["target_field"] as? String)
-                        ?: (arguments["field"] as? String)).orEmpty().trim()
-                    val usePaste = (arguments["use_clipboard_paste"] as? Boolean) == true || text.contains('\n')
-                    if (text.isBlank()) {
-                        errorResult(clientName, toolName, "Parameter 'text' cannot be empty.")
-                    } else {
-                        handleValidatedStep(
-                            clientName = clientName,
-                            toolName = toolName,
-                            step = PlannedMissionStep(
-                                stepOrder = 1,
-                                title = if (usePaste) "Paste text/code" else "Type text",
-                                rationale = "MCP type_text from $clientName",
-                                actionType = if (usePaste) {
-                                    ComputerUseActionType.COPY_AND_PROMPT_PASTE
-                                } else {
-                                    ComputerUseActionType.INPUT_TEXT
-                                },
-                                targetLabel = field,
-                                textPayload = text
-                            )
-                        )
-                    }
-                }
-                "swipe", "swipe_or_scroll" -> {
-                    val direction = (arguments["direction"] as? String).orEmpty().lowercase().trim()
-                    val actionType = when (direction) {
-                        "up" -> ComputerUseActionType.SCROLL_UP
-                        "left", "right" -> ComputerUseActionType.SWIPE
-                        else -> ComputerUseActionType.SCROLL_DOWN
-                    }
-                    handleValidatedStep(
-                        clientName = clientName,
-                        toolName = toolName,
-                        step = PlannedMissionStep(
-                            stepOrder = 1,
-                            title = "Scroll/Swipe ${direction.ifBlank { "down" }}",
-                            rationale = "MCP $toolName from $clientName",
-                            actionType = actionType,
-                            targetLabel = direction.ifBlank { "down" }
-                        )
-                    )
-                }
-                "open_url" -> handleOpenUrl(arguments, clientName)
-                "open_app" -> handleOpenApp(arguments, clientName)
-                "press_back" -> {
-                    val service = OrionAccessibilityStateBus.getActiveService()
-                    val ok = service?.executeGlobalNavigation(
-                        AccessibilityService.GLOBAL_ACTION_BACK,
-                        "Back"
-                    )?.success == true
-                    val resultText = if (ok) {
-                        "Triggered Android Back navigation."
-                    } else {
-                        "Accessibility service not active — enable ORION Accessibility first."
-                    }
-                    recordAudit(clientName, toolName, if (ok) "VERIFIED" else "ERROR", resultText)
-                    McpToolResult(
-                        content = listOf(mapOf("type" to "text", "text" to resultText)),
-                        isError = !ok
-                    )
-                }
-                "navigate_device" -> {
-                    val nav = (arguments["action"] as? String).orEmpty().lowercase().trim()
-                    val service = OrionAccessibilityStateBus.getActiveService()
-                    val resultText = when (nav) {
-                        "home" -> {
-                            val ok = service?.executeGlobalNavigation(
-                                AccessibilityService.GLOBAL_ACTION_HOME,
-                                "Home"
-                            )?.success == true
-                            if (ok) "Navigated to Android Home screen." else "Accessibility service not active — enable ORION Accessibility first."
-                        }
-                        "recents" -> {
-                            val ok = service?.executeGlobalNavigation(
-                                AccessibilityService.GLOBAL_ACTION_RECENTS,
-                                "Recents"
-                            )?.success == true
-                            if (ok) "Opened Android Recent Apps." else "Accessibility service not active — enable ORION Accessibility first."
-                        }
-                        else -> {
-                            val ok = service?.executeGlobalNavigation(
-                                AccessibilityService.GLOBAL_ACTION_BACK,
-                                "Back"
-                            )?.success == true
-                            if (ok) "Triggered Android Back navigation." else "Accessibility service not active — enable ORION Accessibility first."
-                        }
-                    }
-                    val ok = !resultText.contains("not active")
-                    recordAudit(clientName, toolName, if (ok) "VERIFIED" else "ERROR", resultText)
-                    McpToolResult(
-                        content = listOf(mapOf("type" to "text", "text" to resultText)),
-                        isError = !ok
-                    )
-                }
-                else -> errorResult(clientName, toolName, "Unknown ORION MCP tool: $toolName")
-            }
+            withTimeoutOrNull(toolTimeoutMs) {
+                dispatchTool(toolName, arguments, clientName)
+            } ?: errorResult(
+                clientName,
+                toolName,
+                "TIMEOUT: Tool '$toolName' exceeded execution budget (${toolTimeoutMs / 1000}s)."
+            )
         } finally {
             OrionMcpStateBus.update { it.copy(activeToolName = null) }
         }
     }
 
+    private suspend fun dispatchTool(
+        toolName: String,
+        arguments: Map<String, Any?>,
+        clientName: String
+    ): McpToolResult {
+        val autonomy = autonomyLevelProvider()
+        return when (toolName) {
+            "observe_screen", "get_screen" -> handleObserveScreen(arguments, clientName)
+            "get_accessibility_tree" -> handleGetAccessibilityTree(arguments, clientName)
+            "colab_inspect_state" -> handleColabInspect(clientName)
+            "get_device_status" -> handleDeviceStatus(clientName)
+            "get_installed_apps", "list_installed_apps" -> handleListInstalledApps(arguments, clientName)
+            "get_workflow_status" -> handleGetWorkflowStatus(arguments, clientName)
+            "execute_workflow" -> handleExecuteWorkflow(arguments, clientName, autonomy)
+            "stop_workflow" -> handleStopWorkflow(arguments, clientName)
+            "tap_element", "tap" -> {
+                val label = listOf("target_text", "text", "label")
+                    .firstNotNullOfOrNull { (arguments[it] as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                    .orEmpty()
+                handleValidatedStep(
+                    clientName = clientName,
+                    toolName = toolName,
+                    step = PlannedMissionStep(
+                        stepOrder = 1,
+                        title = "Tap ${label.ifBlank { "element" }}",
+                        rationale = "MCP $toolName from $clientName",
+                        actionType = ComputerUseActionType.CLICK_NODE,
+                        targetLabel = label,
+                        targetResourceId = (arguments["resource_id"] as? String).orEmpty().trim(),
+                        fallbackX = (arguments["x"] as? Number)?.toFloat(),
+                        fallbackY = (arguments["y"] as? Number)?.toFloat(),
+                        expectedPostCondition = (arguments["expected_change"] as? String).orEmpty().trim()
+                    )
+                )
+            }
+            "long_press_element" -> handleValidatedStep(
+                clientName = clientName,
+                toolName = toolName,
+                step = PlannedMissionStep(
+                    stepOrder = 1,
+                    title = "Long-press ${(arguments["target_text"] as? String).orEmpty().ifBlank { "element" }}",
+                    rationale = "MCP long_press_element from $clientName",
+                    actionType = ComputerUseActionType.LONG_PRESS,
+                    targetLabel = (arguments["target_text"] as? String).orEmpty().trim(),
+                    targetResourceId = (arguments["resource_id"] as? String).orEmpty().trim(),
+                    fallbackX = (arguments["x"] as? Number)?.toFloat(),
+                    fallbackY = (arguments["y"] as? Number)?.toFloat()
+                )
+            )
+            "type_text" -> {
+                val text = (arguments["text"] as? String).orEmpty()
+                val field = ((arguments["target_field"] as? String)
+                    ?: (arguments["field"] as? String)).orEmpty().trim()
+                val usePaste = (arguments["use_clipboard_paste"] as? Boolean) == true || text.contains('\n')
+                if (text.isBlank()) {
+                    errorResult(clientName, toolName, "Parameter 'text' cannot be empty.")
+                } else {
+                    handleValidatedStep(
+                        clientName = clientName,
+                        toolName = toolName,
+                        step = PlannedMissionStep(
+                            stepOrder = 1,
+                            title = if (usePaste) "Paste text/code" else "Type text",
+                            rationale = "MCP type_text from $clientName",
+                            actionType = if (usePaste) {
+                                ComputerUseActionType.COPY_AND_PROMPT_PASTE
+                            } else {
+                                ComputerUseActionType.INPUT_TEXT
+                            },
+                            targetLabel = field,
+                            textPayload = text
+                        )
+                    )
+                }
+            }
+            "swipe" -> {
+                val direction = (arguments["direction"] as? String).orEmpty().lowercase().trim()
+                if (direction !in setOf("up", "down", "left", "right")) {
+                    errorResult(clientName, toolName, "Invalid direction '$direction'. Must be one of: up, down, left, right.")
+                } else {
+                    handleValidatedStep(
+                        clientName = clientName,
+                        toolName = toolName,
+                        step = PlannedMissionStep(
+                            stepOrder = 1,
+                            title = "Swipe $direction",
+                            rationale = "MCP swipe from $clientName",
+                            actionType = ComputerUseActionType.SWIPE,
+                            targetLabel = direction
+                        )
+                    )
+                }
+            }
+            "swipe_or_scroll" -> {
+                val direction = (arguments["direction"] as? String).orEmpty().lowercase().trim()
+                val actionType = when (direction) {
+                    "up" -> ComputerUseActionType.SCROLL_UP
+                    "left", "right" -> ComputerUseActionType.SWIPE
+                    else -> ComputerUseActionType.SCROLL_DOWN
+                }
+                handleValidatedStep(
+                    clientName = clientName,
+                    toolName = toolName,
+                    step = PlannedMissionStep(
+                        stepOrder = 1,
+                        title = "Scroll/Swipe ${direction.ifBlank { "down" }}",
+                        rationale = "MCP $toolName from $clientName",
+                        actionType = actionType,
+                        targetLabel = direction.ifBlank { "down" }
+                    )
+                )
+            }
+            "open_url" -> handleOpenUrl(arguments, clientName, autonomy)
+            "open_app" -> handleOpenApp(arguments, clientName)
+            "press_back" -> {
+                val (allowed, needsConfirm, policyReason) = OrionSafetyPolicyEvaluator.evaluateMcpToolAction(
+                    autonomyLevel = autonomy,
+                    isReadOnlyTool = false,
+                    isSensitiveAction = false,
+                    toolName = "press_back",
+                    targetSummary = "Android Back"
+                )
+                if (!allowed) return errorResult(clientName, toolName, policyReason)
+                if (needsConfirm && !awaitHumanApproval(clientName, toolName, policyReason, "Android Back")) {
+                    return errorResult(clientName, toolName, "DENIED BY USER: press_back was not approved.")
+                }
+                val service = OrionAccessibilityStateBus.getActiveService()
+                val ok = service?.executeGlobalNavigation(
+                    AccessibilityService.GLOBAL_ACTION_BACK,
+                    "Back"
+                )?.success == true
+                val resultText = if (ok) {
+                    "Triggered Android Back navigation."
+                } else {
+                    "Accessibility service not active — enable ORION Accessibility first."
+                }
+                recordAudit(clientName, toolName, if (ok) "VERIFIED" else "ERROR", resultText)
+                McpToolResult(
+                    content = listOf(mapOf("type" to "text", "text" to resultText)),
+                    isError = !ok
+                )
+            }
+            "navigate_device" -> {
+                val nav = (arguments["action"] as? String).orEmpty().lowercase().trim()
+                val (allowed, needsConfirm, policyReason) = OrionSafetyPolicyEvaluator.evaluateMcpToolAction(
+                    autonomyLevel = autonomy,
+                    isReadOnlyTool = false,
+                    isSensitiveAction = false,
+                    toolName = "navigate_device",
+                    targetSummary = nav
+                )
+                if (!allowed) return errorResult(clientName, toolName, policyReason)
+                if (needsConfirm && !awaitHumanApproval(clientName, toolName, policyReason, nav)) {
+                    return errorResult(clientName, toolName, "DENIED BY USER: navigate_device($nav) was not approved.")
+                }
+                val service = OrionAccessibilityStateBus.getActiveService()
+                val resultText = when (nav) {
+                    "home" -> {
+                        val ok = service?.executeGlobalNavigation(
+                            AccessibilityService.GLOBAL_ACTION_HOME,
+                            "Home"
+                        )?.success == true
+                        if (ok) "Navigated to Android Home screen." else "Accessibility service not active — enable ORION Accessibility first."
+                    }
+                    "recents" -> {
+                        val ok = service?.executeGlobalNavigation(
+                            AccessibilityService.GLOBAL_ACTION_RECENTS,
+                            "Recents"
+                        )?.success == true
+                        if (ok) "Opened Android Recent Apps." else "Accessibility service not active — enable ORION Accessibility first."
+                    }
+                    else -> {
+                        val ok = service?.executeGlobalNavigation(
+                            AccessibilityService.GLOBAL_ACTION_BACK,
+                            "Back"
+                        )?.success == true
+                        if (ok) "Triggered Android Back navigation." else "Accessibility service not active — enable ORION Accessibility first."
+                    }
+                }
+                val ok = !resultText.contains("not active")
+                recordAudit(clientName, toolName, if (ok) "VERIFIED" else "ERROR", resultText)
+                McpToolResult(
+                    content = listOf(mapOf("type" to "text", "text" to resultText)),
+                    isError = !ok
+                )
+            }
+            else -> errorResult(clientName, toolName, "Unknown ORION MCP tool: $toolName")
+        }
+    }
+
     override suspend fun readResource(uri: String, clientName: String): Pair<String, String> {
         return when (uri) {
+            "orion://accessibility/tree" -> {
+                val res = handleGetAccessibilityTree(emptyMap(), clientName)
+                "application/json" to ((res.content.firstOrNull()?.get("text") as? String).orEmpty())
+            }
+            "orion://workflow/status" -> {
+                val res = handleGetWorkflowStatus(emptyMap(), clientName)
+                "application/json" to ((res.content.firstOrNull()?.get("text") as? String).orEmpty())
+            }
             "orion://colab/state" -> {
                 val res = handleColabInspect(clientName)
                 "text/plain" to ((res.content.firstOrNull()?.get("text") as? String).orEmpty())
@@ -220,6 +293,178 @@ class AndroidMcpToolExecutor(
                 "text/plain" to ((res.content.firstOrNull()?.get("text") as? String).orEmpty())
             }
         }
+    }
+
+    private suspend fun awaitHumanApproval(
+        clientName: String,
+        toolName: String,
+        reason: String,
+        targetSummary: String
+    ): Boolean {
+        val approval = OrionMcpStateBus.requestHumanApproval(
+            McpPendingApproval(
+                callId = UUID.randomUUID().toString(),
+                clientName = clientName,
+                toolName = toolName,
+                reason = reason,
+                targetSummary = targetSummary
+            )
+        )
+        val approved = withTimeoutOrNull(45_000L) { approval.await() } == true
+        if (!approved) OrionMcpStateBus.resolveHumanApproval(false)
+        return approved
+    }
+
+    private fun handleGetAccessibilityTree(
+        arguments: Map<String, Any?>,
+        clientName: String
+    ): McpToolResult {
+        val interactiveOnly = (arguments["interactive_only"] as? Boolean) == true
+        val maxNodes = ((arguments["max_nodes"] as? Number)?.toInt() ?: 60).coerceIn(1, 120)
+        val observed = observationEngine.observeCurrentScreen(requestVisualFrame = false)
+        val understood = understandingEngine.understand(observed)
+        val lowerText = observed.combinedVisibleText.lowercase()
+        val loadingDetected = lowerText.contains("loading") || lowerText.contains("please wait") ||
+            observed.nodes.any { it.className.contains("ProgressBar", ignoreCase = true) }
+        val permissionDialogDetected = observed.activePackage.contains("permissioncontroller", ignoreCase = true) ||
+            (lowerText.contains("allow") && (lowerText.contains("while using the app") || lowerText.contains("don't allow")))
+        val errorDetected = understood.detectedCudaError != null ||
+            understood.detectedPythonTraceback != null ||
+            understood.detectedMissingFileOrModule != null ||
+            lowerText.contains("isn't responding") ||
+            lowerText.contains("something went wrong")
+
+        val filteredNodes = observed.nodes
+            .let { list -> if (interactiveOnly) list.filter { it.isClickable || it.isEditable || it.isScrollable } else list }
+            .take(maxNodes)
+
+        fun esc(s: String): String = s
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\n", "\\n")
+            .replace("\r", "")
+
+        val nodesJson = filteredNodes.joinToString(",\n") { node ->
+            val confidence = when {
+                node.viewIdResourceName.isNotBlank() && node.text.isNotBlank() -> 0.98
+                node.text.isNotBlank() || node.contentDescription.isNotBlank() -> 0.92
+                node.viewIdResourceName.isNotBlank() -> 0.85
+                else -> 0.65
+            }
+            val safeText = if (node.isPassword || observed.sensitiveAuthDetected) "[REDACTED]" else node.text
+            """    {"index":${node.index},"class_name":"${esc(node.className)}","label":"${esc(node.primaryLabel)}","text":"${esc(safeText)}","content_description":"${esc(node.contentDescription)}","resource_id":"${esc(node.viewIdResourceName)}","bounds":[${node.boundsLeft},${node.boundsTop},${node.boundsRight},${node.boundsBottom}],"center_x":${node.centerX},"center_y":${node.centerY},"clickable":${node.isClickable},"editable":${node.isEditable},"scrollable":${node.isScrollable},"enabled":${node.isEnabled},"confidence":$confidence}"""
+        }
+
+        val payload = """
+            {
+              "foreground_app": "${esc(observed.activeAppName)}",
+              "foreground_package": "${esc(observed.activePackage)}",
+              "accessibility_connected": ${observed.isAccessibilityConnected},
+              "sensitive_auth_detected": ${observed.sensitiveAuthDetected},
+              "hierarchy_hash": "${esc(observed.hierarchyHash)}",
+              "detected_states": {
+                "environment": "${esc(understood.detectedEnvironment)}",
+                "loading": $loadingDetected,
+                "permission_dialog": $permissionDialogDetected,
+                "error_detected": $errorDetected
+              },
+              "total_nodes": ${observed.nodes.size},
+              "returned_nodes": ${filteredNodes.size},
+              "nodes": [
+            $nodesJson
+              ]
+            }
+        """.trimIndent()
+
+        recordAudit(clientName, "get_accessibility_tree", "VERIFIED", "${observed.activeAppName} (${filteredNodes.size}/${observed.nodes.size} nodes)")
+        return McpToolResult(
+            content = listOf(mapOf("type" to "text", "text" to payload)),
+            isError = false
+        )
+    }
+
+    private suspend fun handleExecuteWorkflow(
+        arguments: Map<String, Any?>,
+        clientName: String,
+        autonomy: AutonomyLevel
+    ): McpToolResult {
+        val goal = (arguments["goal"] as? String).orEmpty().trim()
+        if (goal.isBlank()) {
+            return errorResult(clientName, "execute_workflow", "Missing required parameter 'goal'.")
+        }
+        if (!autonomy.allowMultiStepWorkflows || autonomy == AutonomyLevel.LEVEL_0_OBSERVE_ONLY) {
+            return errorResult(
+                clientName,
+                "execute_workflow",
+                "BLOCKED by ${autonomy.title}: multi-step workflow execution requires Autonomy Level 1 or higher."
+            )
+        }
+        val sensitive = OrionSafetyPolicyEvaluator.detectSensitiveCategory(goal)
+        if (autonomy == AutonomyLevel.LEVEL_1_ASSISTED || sensitive != null) {
+            val reason = sensitive?.let { "Workflow goal touches sensitive category (${it.label})." }
+                ?: "Approval required under ${autonomy.title} to start workflow."
+            if (!awaitHumanApproval(clientName, "execute_workflow", reason, goal.take(80))) {
+                return errorResult(clientName, "execute_workflow", "DENIED BY USER: Workflow '$goal' was not approved.")
+            }
+        }
+        val requestedSteps = (arguments["max_steps"] as? Number)?.toInt() ?: autonomy.maxActionsPerWorkflow
+        val boundedSteps = requestedSteps.coerceIn(1, autonomy.maxActionsPerWorkflow.coerceAtLeast(1))
+        val providerOverride = (arguments["provider"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+
+        val controller = OrionWorkflowRuntimeBus.getController()
+        if (controller == null) {
+            return errorResult(
+                clientName,
+                "execute_workflow",
+                "ORION Workflow Orchestrator is not attached yet. Open ORION app once to initialize the workflow runtime."
+            )
+        }
+        val snapshot = controller.startWorkflow(goal, boundedSteps, providerOverride)
+        recordAudit(clientName, "execute_workflow", "VERIFIED", "Started ${snapshot.workflowId}: ${goal.take(70)}")
+        return McpToolResult(
+            content = listOf(mapOf("type" to "text", "text" to snapshot.toStatusJson())),
+            isError = false
+        )
+    }
+
+    private fun handleStopWorkflow(
+        arguments: Map<String, Any?>,
+        clientName: String
+    ): McpToolResult {
+        val workflowId = (arguments["workflow_id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val reason = (arguments["reason"] as? String)?.trim()?.ifBlank { "Stopped via MCP stop_workflow by $clientName" }
+            ?: "Stopped via MCP stop_workflow by $clientName"
+        val controller = OrionWorkflowRuntimeBus.getController()
+        val snapshot = if (controller != null) {
+            controller.stopWorkflow(workflowId, reason)
+        } else {
+            val current = OrionWorkflowRuntimeBus.snapshot.value.copy(
+                state = "STOPPED",
+                updatedAtMs = System.currentTimeMillis(),
+                finalResult = reason
+            )
+            OrionWorkflowRuntimeBus.publish(current)
+            current
+        }
+        recordAudit(clientName, "stop_workflow", "VERIFIED", reason)
+        return McpToolResult(
+            content = listOf(mapOf("type" to "text", "text" to snapshot.toStatusJson())),
+            isError = false
+        )
+    }
+
+    private fun handleGetWorkflowStatus(
+        arguments: Map<String, Any?>,
+        clientName: String
+    ): McpToolResult {
+        val workflowId = (arguments["workflow_id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val snapshot = OrionWorkflowRuntimeBus.getController()?.getWorkflowStatus(workflowId)
+            ?: OrionWorkflowRuntimeBus.snapshot.value
+        recordAudit(clientName, "get_workflow_status", "VERIFIED", "State=${snapshot.state} (${snapshot.currentStep}/${snapshot.totalSteps})")
+        return McpToolResult(
+            content = listOf(mapOf("type" to "text", "text" to snapshot.toStatusJson())),
+            isError = false
+        )
     }
 
     private fun handleListInstalledApps(
@@ -242,7 +487,7 @@ class AndroidMcpToolExecutor(
                 appendLine("- ${app.label} (${app.packageName})")
             }
         }
-        recordAudit(clientName, "list_installed_apps", "VERIFIED", "Returned ${apps.size} launchable apps")
+        recordAudit(clientName, "get_installed_apps", "VERIFIED", "Returned ${apps.size} launchable apps")
         return McpToolResult(
             content = listOf(mapOf("type" to "text", "text" to text)),
             isError = false
@@ -340,6 +585,8 @@ class AndroidMcpToolExecutor(
         val acc = OrionAccessibilityStateBus.snapshot.value
         val vis = OrionVisionStateHolder.state.value
         val mcp = OrionMcpStateBus.state.value
+        val workflow = OrionWorkflowRuntimeBus.snapshot.value
+        val autonomy = autonomyLevelProvider()
         val foregroundPackage = acc.activePackageName
         val foregroundAppLabel = resolveAppLabel(foregroundPackage)
         val statusJson = """
@@ -349,17 +596,20 @@ class AndroidMcpToolExecutor(
               "accessibility_connected": ${acc.isConnected},
               "live_vision_active": ${vis.isLiveMediaProjectionActive},
               "privacy_shield_active": ${acc.sensitiveAuthDetected},
+              "autonomy_level": ${autonomy.level},
+              "autonomy_title": "${autonomy.title}",
               "work_scope": "${mcp.scopeMode}",
               "pinned_app_package": "${mcp.targetAppPackage.replace("\"", "'")}",
               "foreground_app": "${foregroundAppLabel.replace("\"", "'")}",
               "foreground_package": "${foregroundPackage.replace("\"", "'")}",
+              "active_workflow_id": "${workflow.workflowId}",
+              "active_workflow_state": "${workflow.state}",
               "mcp_port": ${mcp.port},
               "total_tool_calls": ${mcp.totalToolCalls},
-              "zero_local_chat_history": true,
-              "requires_ai_api_key": false
+              "zero_local_chat_history": true
             }
         """.trimIndent()
-        recordAudit(clientName, "get_device_status", "VERIFIED", "Scope=${mcp.scopeMode}, Acc=${acc.isConnected}, Vision=${vis.isLiveMediaProjectionActive}")
+        recordAudit(clientName, "get_device_status", "VERIFIED", "L${autonomy.level}, Scope=${mcp.scopeMode}, Acc=${acc.isConnected}, Vision=${vis.isLiveMediaProjectionActive}")
         return McpToolResult(
             content = listOf(mapOf("type" to "text", "text" to statusJson)),
             isError = false
@@ -368,7 +618,8 @@ class AndroidMcpToolExecutor(
 
     private suspend fun handleOpenUrl(
         arguments: Map<String, Any?>,
-        clientName: String
+        clientName: String,
+        autonomy: AutonomyLevel
     ): McpToolResult {
         val rawUrl = (arguments["url"] as? String).orEmpty().trim()
         val parsed = runCatching { Uri.parse(rawUrl) }.getOrNull()
@@ -379,6 +630,18 @@ class AndroidMcpToolExecutor(
                 "open_url",
                 "Blocked: only http:// or https:// URLs are allowed (received '$rawUrl')."
             )
+        }
+        val sensitive = OrionSafetyPolicyEvaluator.detectSensitiveCategory(rawUrl) != null
+        val (allowed, needsConfirm, policyReason) = OrionSafetyPolicyEvaluator.evaluateMcpToolAction(
+            autonomyLevel = autonomy,
+            isReadOnlyTool = false,
+            isSensitiveAction = sensitive,
+            toolName = "open_url",
+            targetSummary = rawUrl.take(80)
+        )
+        if (!allowed) return errorResult(clientName, "open_url", policyReason)
+        if (needsConfirm && !awaitHumanApproval(clientName, "open_url", policyReason, rawUrl.take(80))) {
+            return errorResult(clientName, "open_url", "DENIED BY USER: Opening '$rawUrl' was not approved.")
         }
         val launched = runCatching {
             val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
@@ -448,6 +711,7 @@ class AndroidMcpToolExecutor(
         step: PlannedMissionStep
     ): McpToolResult {
         val mcpState = OrionMcpStateBus.state.value
+        val autonomy = autonomyLevelProvider()
         val before = observationEngine.observeCurrentScreen(requestVisualFrame = false)
 
         // Enforce Selected-App Work Scope when user pinned a specific app
@@ -470,7 +734,8 @@ class AndroidMcpToolExecutor(
         val validation = validator.validate(
             step = step,
             observed = before,
-            preserveOriginalWeightsLock = preserveOriginalWeightsLock()
+            preserveOriginalWeightsLock = preserveOriginalWeightsLock(),
+            autonomyLevel = autonomy
         )
 
         when (validation.status) {
@@ -484,27 +749,26 @@ class AndroidMcpToolExecutor(
             ActionValidationStatus.NEEDS_CLARIFICATION -> {
                 recordAudit(clientName, toolName, "BLOCKED", validation.reason)
                 return McpToolResult(
-                    content = listOf(mapOf("type" to "text", "text" to "CLARIFICATION NEEDED: ${validation.reason} Call observe_screen first to identify an exact control.")),
+                    content = listOf(mapOf("type" to "text", "text" to "CLARIFICATION NEEDED: ${validation.reason} Call observe_screen or get_accessibility_tree first to identify an exact control.")),
                     isError = true
                 )
             }
             ActionValidationStatus.REQUIRES_CONFIRMATION -> {
-                if (requireApprovalForSensitive()) {
-                    val approval = OrionMcpStateBus.requestHumanApproval(
-                        McpPendingApproval(
-                            callId = UUID.randomUUID().toString(),
-                            clientName = clientName,
-                            toolName = toolName,
-                            reason = validation.reason,
-                            targetSummary = step.targetLabel.ifBlank { step.textPayload.take(60) }
-                        )
+                val mustConfirm = autonomy == AutonomyLevel.LEVEL_1_ASSISTED ||
+                    requireApprovalForSensitive() ||
+                    before.sensitiveAuthDetected ||
+                    OrionSafetyPolicyEvaluator.detectSensitiveCategory("${step.title} ${step.targetLabel} ${step.textPayload}") != null
+                if (mustConfirm) {
+                    val approved = awaitHumanApproval(
+                        clientName = clientName,
+                        toolName = toolName,
+                        reason = validation.reason,
+                        targetSummary = step.targetLabel.ifBlank { step.textPayload.take(60) }
                     )
-                    val approved = withTimeoutOrNull(45_000L) { approval.await() } == true
                     if (!approved) {
-                        OrionMcpStateBus.resolveHumanApproval(false)
-                        recordAudit(clientName, toolName, "BLOCKED", "User denied or timed out sensitive action: ${validation.reason}")
+                        recordAudit(clientName, toolName, "BLOCKED", "User denied or timed out confirmation: ${validation.reason}")
                         return McpToolResult(
-                            content = listOf(mapOf("type" to "text", "text" to "DENIED BY USER: Sensitive action '${step.title}' was not approved on device.")),
+                            content = listOf(mapOf("type" to "text", "text" to "DENIED BY USER: Action '${step.title}' was not approved on device.")),
                             isError = true
                         )
                     }
@@ -560,11 +824,12 @@ class AndroidMcpToolExecutor(
     }
 
     private fun recordAudit(clientName: String, toolName: String, status: String, summary: String) {
+        val redactedSummary = redactSensitiveTokens(summary)
         OrionMcpStateBus.recordToolCall(
             McpToolCallRecord(
                 clientName = clientName,
                 toolName = toolName,
-                summary = summary,
+                summary = redactedSummary,
                 status = status
             )
         )
@@ -578,8 +843,8 @@ class AndroidMcpToolExecutor(
                         stepOrder = OrionMcpStateBus.state.value.totalToolCalls,
                         componentName = "MCP ($clientName)",
                         eventType = "MCP_$status",
-                        summary = "$toolName: $summary",
-                        evidencePayload = "Zero AI API key • Zero local chat stored"
+                        summary = "$toolName: $redactedSummary",
+                        evidencePayload = "Autonomy=L${autonomyLevelProvider().level} • Zero local chat stored"
                     )
                 )
             }
@@ -587,6 +852,22 @@ class AndroidMcpToolExecutor(
     }
 
     companion object {
+        const val DEFAULT_TOOL_TIMEOUT_MS = 25_000L
+
+        private val SECRET_PATTERNS = listOf(
+            Regex("Bearer\\s+[A-Za-z0-9._\\-]{8,}", RegexOption.IGNORE_CASE),
+            Regex("orion_mcp_[A-Za-z0-9_\\-]{6,}"),
+            Regex("sk-[A-Za-z0-9_\\-]{12,}"),
+            Regex("AIza[0-9A-Za-z_\\-]{16,}")
+        )
+
+        fun redactSensitiveTokens(input: String): String {
+            var out = input
+            SECRET_PATTERNS.forEach { regex ->
+                out = out.replace(regex, "[REDACTED_TOKEN]")
+            }
+            return out
+        }
         /**
          * Pure helper for checking Selected-App scope enforcement (unit-tested directly on JVM).
          */

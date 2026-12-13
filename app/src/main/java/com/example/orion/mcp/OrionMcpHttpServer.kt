@@ -41,20 +41,35 @@ import java.util.concurrent.TimeUnit
  */
 class OrionMcpHttpServer(
     private val protocolEngine: OrionMcpProtocolEngine,
-    private val bearerTokenProvider: () -> String
+    private val bearerTokenProvider: () -> String,
+    private val maxRequestsPerMinute: Int = DEFAULT_MAX_REQUESTS_PER_MINUTE
 ) {
+    private data class McpSessionInfo(
+        val sessionId: String,
+        val clientName: String,
+        val createdAtMs: Long,
+        @Volatile var lastSeenAtMs: Long,
+        @Volatile var requestCount: Int = 1
+    )
+
     private var serverSocket: ServerSocket? = null
     private var serverScope: CoroutineScope? = null
     private var acceptJob: Job? = null
 
-    private val sessions = ConcurrentHashMap<String, String>() // sessionId -> clientName
+    private val sessions = ConcurrentHashMap<String, McpSessionInfo>() // sessionId -> session metadata
     private val sseStreams = ConcurrentHashMap<String, OutputStream>()
+    private val rateWindowMap = ConcurrentHashMap<String, ArrayDeque<Long>>()
 
     @Volatile
     var boundPort: Int = 0
         private set
 
     fun isRunning(): Boolean = serverSocket?.isClosed == false
+
+    fun activeSessionCount(): Int {
+        pruneExpiredSessions()
+        return sessions.size
+    }
 
     fun start(port: Int = 8765): Result<Int> = runCatching {
         stop()
@@ -86,11 +101,41 @@ class OrionMcpHttpServer(
         sseStreams.values.forEach { runCatching { it.close() } }
         sseStreams.clear()
         sessions.clear()
+        rateWindowMap.clear()
         runCatching { serverSocket?.close() }
         serverSocket = null
         serverScope?.cancel()
         serverScope = null
         boundPort = 0
+    }
+
+    private fun pruneExpiredSessions(nowMs: Long = System.currentTimeMillis()) {
+        val expired = sessions.entries
+            .filter { nowMs - it.value.lastSeenAtMs > SESSION_IDLE_TTL_MS && !sseStreams.containsKey(it.key) }
+            .map { it.key }
+        expired.forEach { sessions.remove(it) }
+    }
+
+    /**
+     * Sliding-window rate limiter per client key (sessionId or remote IP).
+     * Returns 0 when allowed, or Retry-After seconds when limit is exceeded.
+     */
+    private fun checkRateLimit(clientKey: String, nowMs: Long = System.currentTimeMillis()): Int {
+        val limit = maxRequestsPerMinute.coerceAtLeast(1)
+        val queue = rateWindowMap.computeIfAbsent(clientKey) { ArrayDeque() }
+        synchronized(queue) {
+            val cutoff = nowMs - 60_000L
+            while (queue.isNotEmpty() && queue.first() < cutoff) {
+                queue.removeFirst()
+            }
+            if (queue.size >= limit) {
+                val oldest = queue.first()
+                val retryAfterMs = (oldest + 60_000L - nowMs).coerceAtLeast(1_000L)
+                return ((retryAfterMs + 999L) / 1000L).toInt()
+            }
+            queue.addLast(nowMs)
+            return 0
+        }
     }
 
     private suspend fun handleClientSocket(socket: Socket) {
@@ -121,14 +166,29 @@ class OrionMcpHttpServer(
 
             // Public liveness probe (reveals zero sensitive data, no tools executed)
             if (parsed.method == "GET" && routePath == "/health") {
-                val activeName = OrionMcpStateBus.state.value.sanitizedAddressName
-                val healthJson = """{"status":"ok","server":"${OrionMcpProtocolEngine.SERVER_NAME}","addressName":"$activeName","version":"${OrionMcpProtocolEngine.SERVER_VERSION}","auth":"bearer_required"}"""
+                pruneExpiredSessions()
+                val runtime = OrionMcpStateBus.state.value
+                val activeName = runtime.sanitizedAddressName
+                val healthJson = """{"status":"ok","server":"${OrionMcpProtocolEngine.SERVER_NAME}","addressName":"$activeName","version":"${OrionMcpProtocolEngine.SERVER_VERSION}","auth":"bearer_required","autonomyLevel":${runtime.autonomyLevel},"activeSessions":${sessions.size}}"""
                 writeHttpResponse(
                     output = output,
                     statusCode = 200,
                     statusText = "OK",
                     contentType = "application/json; charset=utf-8",
                     body = healthJson,
+                    allowedOrigin = allowedOrigin
+                )
+                return
+            }
+
+            // Reject oversized bodies explicitly before parsing
+            if (parsed.bodyTooLarge) {
+                writeHttpResponse(
+                    output = output,
+                    statusCode = 413,
+                    statusText = "Payload Too Large",
+                    contentType = "application/json; charset=utf-8",
+                    body = """{"jsonrpc":"2.0","error":{"code":-32013,"message":"Request body exceeds maximum allowed size ($MAX_BODY_BYTES bytes)."}}""",
                     allowedOrigin = allowedOrigin
                 )
                 return
@@ -149,17 +209,51 @@ class OrionMcpHttpServer(
                 return
             }
 
+            // Enforce per-session/client sliding-window rate limiting
+            val rateKey = parsed.headers["mcp-session-id"]?.trim().orEmpty()
+                .ifBlank { socket.inetAddress?.hostAddress ?: "local" }
+            val retryAfterSec = checkRateLimit(rateKey)
+            if (retryAfterSec > 0) {
+                writeHttpResponse(
+                    output = output,
+                    statusCode = 429,
+                    statusText = "Too Many Requests",
+                    contentType = "application/json; charset=utf-8",
+                    body = """{"jsonrpc":"2.0","error":{"code":-32029,"message":"Rate limit exceeded ($maxRequestsPerMinute req/min). Retry after ${retryAfterSec}s."}}""",
+                    allowedOrigin = allowedOrigin,
+                    extraHeaders = mapOf("Retry-After" to retryAfterSec.toString())
+                )
+                return
+            }
+
+            pruneExpiredSessions()
+
             when {
                 // 1. Official Streamable HTTP MCP Endpoint (/mcp or /<address-name>/mcp)
                 routePath == "/mcp" && parsed.method == "POST" -> {
                     val incomingSessionId = parsed.headers["mcp-session-id"]?.trim().orEmpty()
                     val sessionId = incomingSessionId.ifEmpty { UUID.randomUUID().toString() }
-                    val existingClient = sessions[sessionId]
+                    val now = System.currentTimeMillis()
+                    val existingSession = sessions[sessionId]
+                    val existingClient = existingSession?.clientName
                         ?: inferClientNameFromUserAgent(parsed.headers["user-agent"])
 
                     val rpc = protocolEngine.handleJsonRpc(parsed.body, existingClient)
                     val resolvedClient = rpc.negotiatedClientName ?: existingClient
-                    sessions[sessionId] = resolvedClient
+                    sessions[sessionId] = if (existingSession != null) {
+                        existingSession.copy(
+                            clientName = resolvedClient,
+                            lastSeenAtMs = now,
+                            requestCount = existingSession.requestCount + 1
+                        )
+                    } else {
+                        McpSessionInfo(
+                            sessionId = sessionId,
+                            clientName = resolvedClient,
+                            createdAtMs = now,
+                            lastSeenAtMs = now
+                        )
+                    }
                     OrionMcpStateBus.update {
                         it.copy(
                             activeSessionsCount = sessions.size,
@@ -200,8 +294,14 @@ class OrionMcpHttpServer(
                     keepOpenForSse = true
                     socket.soTimeout = 0
                     val sessionId = UUID.randomUUID().toString()
+                    val now = System.currentTimeMillis()
                     val clientLabel = inferClientNameFromUserAgent(parsed.headers["user-agent"])
-                    sessions[sessionId] = clientLabel
+                    sessions[sessionId] = McpSessionInfo(
+                        sessionId = sessionId,
+                        clientName = clientLabel,
+                        createdAtMs = now,
+                        lastSeenAtMs = now
+                    )
                     sseStreams[sessionId] = output
                     OrionMcpStateBus.update {
                         it.copy(
@@ -245,11 +345,14 @@ class OrionMcpHttpServer(
 
                 routePath == "/messages" && parsed.method == "POST" -> {
                     val sessionId = parsed.queryParams["sessionId"].orEmpty()
-                    val clientLabel = sessions[sessionId]
+                    val now = System.currentTimeMillis()
+                    val existing = sessions[sessionId]
+                    val clientLabel = existing?.clientName
                         ?: inferClientNameFromUserAgent(parsed.headers["user-agent"])
                     val rpc = protocolEngine.handleJsonRpc(parsed.body, clientLabel)
                     if (rpc.negotiatedClientName != null && sessionId.isNotEmpty()) {
-                        sessions[sessionId] = rpc.negotiatedClientName
+                        sessions[sessionId] = (existing ?: McpSessionInfo(sessionId, clientLabel, now, now))
+                            .copy(clientName = rpc.negotiatedClientName, lastSeenAtMs = now)
                     }
 
                     val sseOut = sseStreams[sessionId]
@@ -305,7 +408,8 @@ class OrionMcpHttpServer(
         val path: String,
         val queryParams: Map<String, String>,
         val headers: Map<String, String>,
-        val body: String
+        val body: String,
+        val bodyTooLarge: Boolean = false
     )
 
     private fun readHttpRequest(input: BufferedInputStream): ParsedHttpRequest? {
@@ -357,8 +461,11 @@ class OrionMcpHttpServer(
             }
         }
 
-        val contentLength = (headers["content-length"]?.toIntOrNull() ?: 0)
-            .coerceIn(0, MAX_BODY_BYTES)
+        val rawContentLength = headers["content-length"]?.toIntOrNull() ?: 0
+        if (rawContentLength > MAX_BODY_BYTES) {
+            return ParsedHttpRequest(method, path, queryParams, headers, "", bodyTooLarge = true)
+        }
+        val contentLength = rawContentLength.coerceIn(0, MAX_BODY_BYTES)
         val body = if (contentLength > 0) {
             val buf = ByteArray(contentLength)
             var totalRead = 0
@@ -372,7 +479,7 @@ class OrionMcpHttpServer(
             ""
         }
 
-        return ParsedHttpRequest(method, path, queryParams, headers, body)
+        return ParsedHttpRequest(method, path, queryParams, headers, body, bodyTooLarge = false)
     }
 
     private fun writeHttpResponse(
@@ -410,6 +517,8 @@ class OrionMcpHttpServer(
     companion object {
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 256 * 1024
+        const val DEFAULT_MAX_REQUESTS_PER_MINUTE = 60
+        private const val SESSION_IDLE_TTL_MS = 30 * 60_000L
 
         private val ALLOWED_CORS_ORIGINS = setOf(
             "https://chatgpt.com",
@@ -468,6 +577,7 @@ class OrionMcpHttpServer(
         private fun inferClientNameFromUserAgent(ua: String?): String {
             val lower = ua.orEmpty().lowercase()
             return when {
+                lower.contains("spike") -> "SPIKE LLM Brain"
                 lower.contains("openai") || lower.contains("chatgpt") -> "ChatGPT Connector"
                 lower.contains("anthropic") || lower.contains("claude") -> "Claude Connector"
                 lower.contains("gemini") || lower.contains("google") -> "Gemini Connector"
@@ -492,7 +602,8 @@ class OrionMcpHttpServer(
 
         /**
          * Live TCP/HTTP Loopback Self-Test: runs a genuine MCP handshake (`initialize` -> `tools/list`)
-         * against the running local Android MCP server using its active address name route.
+         * against the running local Android MCP server on 127.0.0.1.
+         * Explicitly validates LOCAL connectivity only (separate from external tunnel reachability).
          */
         suspend fun runLocalHandshakeSelfTest(
             port: Int,
@@ -508,7 +619,7 @@ class OrionMcpHttpServer(
                 val url = "http://127.0.0.1:$port/mcp"
 
                 // 1. initialize
-                val initBody = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"ORION Self-Test","version":"1.0"}}}"""
+                val initBody = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"ORION Self-Test","version":"2.0"}}}"""
                 val initReq = Request.Builder()
                     .url(url)
                     .addHeader("Authorization", "Bearer $bearerToken")
@@ -532,12 +643,53 @@ class OrionMcpHttpServer(
                     if (!resp.isSuccessful) error("tools/list failed with HTTP ${resp.code}")
                     resp.body?.string().orEmpty()
                 }
-                val toolCount = Regex("\"name\"\\s*:\\s*\"(open_app|get_screen|tap|swipe|type_text|press_back|long_press_element|open_url|list_installed_apps|navigate_device|colab_inspect_state|get_device_status)\"")
-                    .findAll(listJson)
-                    .count()
+                val requiredTools = listOf(
+                    "observe_screen", "tap_element", "long_press_element", "type_text",
+                    "swipe", "swipe_or_scroll", "press_back", "open_app", "open_url",
+                    "get_device_status", "get_installed_apps", "execute_workflow",
+                    "stop_workflow", "get_workflow_status", "get_accessibility_tree"
+                )
+                val matchedCount = requiredTools.count { tool ->
+                    Regex("\"name\"\\s*:\\s*\"$tool\"").containsMatchIn(listJson)
+                }
 
                 val label = addressName.trim().ifBlank { "127.0.0.1:$port" }
-                "Live MCP Handshake OK • $label • $toolCount Android tools verified on port $port"
+                "Local Loopback OK • $label • $matchedCount/15 core Android MCP tools verified on 127.0.0.1:$port"
+            }
+        }
+
+        /**
+         * Validates EXTERNAL connectivity of a configured domain or HTTPS tunnel endpoint
+         * (e.g., https://xyz.trycloudflare.com/mcp or http://orion.open/mcp) separately
+         * from local loopback health so unreachable DNS/tunnels are reported honestly.
+         */
+        suspend fun probeExternalEndpointReachability(
+            endpointUrl: String,
+            bearerToken: String
+        ): Result<String> = withContext(Dispatchers.IO) {
+            runCatching {
+                val clean = endpointUrl.trim()
+                if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+                    error("Endpoint must start with http:// or https://")
+                }
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(6, TimeUnit.SECONDS)
+                    .build()
+                val healthUrl = clean.removeSuffix("/mcp").trimEnd('/') + "/health"
+                val started = System.currentTimeMillis()
+                val req = Request.Builder()
+                    .url(healthUrl)
+                    .apply { if (bearerToken.isNotBlank()) addHeader("Authorization", "Bearer $bearerToken") }
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val elapsed = System.currentTimeMillis() - started
+                    if (!resp.isSuccessful) {
+                        error("External endpoint $healthUrl returned HTTP ${resp.code} (${elapsed}ms)")
+                    }
+                    "External endpoint reachable • $healthUrl (HTTP ${resp.code} in ${elapsed}ms)"
+                }
             }
         }
     }

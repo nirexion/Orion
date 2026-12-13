@@ -46,20 +46,45 @@ enum class BridgeProviderType(
         supportsStreaming = false,
         isLocalModel = true
     ),
+    SPIKE(
+        id = "SPIKE",
+        displayName = "SPIKE Personal LLM (Brain)",
+        defaultModel = "spike-local",
+        defaultEndpoint = "http://127.0.0.1:8000/v1/chat/completions",
+        supportsServerSideConversationId = false,
+        supportsStreaming = true,
+        isLocalModel = true
+    ),
     CUSTOM(
         id = "CUSTOM",
-        displayName = "Custom Multimodal Gateway",
+        displayName = "Custom OpenAI-Compatible Gateway",
         defaultModel = "gpt-4o-mini",
         defaultEndpoint = "https://openrouter.ai/api/v1/chat/completions",
         supportsServerSideConversationId = false,
         supportsStreaming = false
     );
 
+    val supportsVision: Boolean
+        get() = when (this) {
+            OPENAI, GEMINI, ANTHROPIC, OLLAMA, CUSTOM -> true
+            SPIKE -> false // Text + structured Accessibility tree + OCR reasoning by default
+        }
+
+    val supportsStructuredTools: Boolean get() = true
+
     companion object {
         fun fromId(id: String): BridgeProviderType =
             entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: OPENAI
     }
 }
+
+data class ProviderHealthStatus(
+    val providerType: BridgeProviderType,
+    val healthy: Boolean,
+    val latencyMs: Long = 0L,
+    val httpStatusCode: Int = 0,
+    val message: String
+)
 
 /**
  * Explicit distinction between the three conversation/state domains required by ORION:
@@ -132,7 +157,9 @@ data class BridgeProviderConfig(
     val endpointUrl: String,
     val apiKey: String?,
     val ownershipMode: ConversationOwnershipMode = ConversationOwnershipMode.PROVIDER_API_MANAGED,
-    val enableStreaming: Boolean = true
+    val enableStreaming: Boolean = true,
+    val contextTokenLimit: Int = 4096,
+    val allowExternalScreenTransmission: Boolean = true
 )
 
 /**
@@ -244,6 +271,32 @@ interface AiProviderAdapter {
         config: BridgeProviderConfig,
         onStreamDelta: ((String) -> Unit)? = null
     ): BridgeProviderResponse
+
+    suspend fun checkHealth(config: BridgeProviderConfig): ProviderHealthStatus {
+        val requiresKey = !providerType.isLocalModel
+        if (requiresKey && config.apiKey.isNullOrBlank()) {
+            return ProviderHealthStatus(
+                providerType = providerType,
+                healthy = false,
+                message = "API key missing for ${providerType.displayName}. Store a key in encrypted Keystore vault."
+            )
+        }
+        val endpoint = config.endpointUrl.trim()
+        if (!endpoint.startsWith("http://") && !endpoint.startsWith("https://")) {
+            return ProviderHealthStatus(
+                providerType = providerType,
+                healthy = false,
+                message = "Invalid endpoint URL for ${providerType.displayName}."
+            )
+        }
+        return ProviderHealthStatus(
+            providerType = providerType,
+            healthy = true,
+            message = "${providerType.displayName} configured (${config.modelId})."
+        )
+    }
+
+    fun cancelActiveRequest() {}
 }
 
 /**

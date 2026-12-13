@@ -13,8 +13,11 @@ import com.example.orion.bridge.ConversationBridgeManager
 import com.example.orion.core.ActionExecutionResult
 import com.example.orion.core.ActionRiskLevel
 import com.example.orion.core.AgentLoopPhase
+import com.example.orion.core.AutonomyLevel
 import com.example.orion.core.CommandCenterUiState
 import com.example.orion.core.ComputerUseActionType
+import com.example.orion.core.OrionWorkflowRuntimeBus
+import com.example.orion.core.OrionWorkflowRuntimeSnapshot
 import com.example.orion.core.PendingApprovalRequest
 import com.example.orion.core.PlannedMissionStep
 import com.example.orion.engines.ActionValidationStatus
@@ -81,6 +84,14 @@ class OrionTaskOrchestrator(
     private var emergencyStoppedFlag: Boolean = false
     @Volatile
     private var preserveOriginalWeightsLock: Boolean = true
+    @Volatile
+    private var activeAutonomyLevel: AutonomyLevel = AutonomyLevel.LEVEL_2_CONTROLLED
+    @Volatile
+    private var activeWorkflowId: String = ""
+
+    fun updateAutonomyLevel(level: AutonomyLevel) {
+        activeAutonomyLevel = level
+    }
 
     fun updateSpikeConfig(colabUrl: String, driveRootPath: String, preserveWeights: Boolean = true) {
         preserveOriginalWeightsLock = preserveWeights
@@ -196,6 +207,25 @@ class OrionTaskOrchestrator(
         pausedFlag = false
         emergencyStoppedFlag = false
         val sessionId = bridgeManager.startAutomationSession()
+        val workflowId = OrionWorkflowRuntimeBus.newWorkflowId()
+        activeWorkflowId = workflowId
+        val clampedTurns = maxTurns.coerceIn(1, activeAutonomyLevel.maxActionsPerWorkflow.coerceAtLeast(1))
+        val startedNow = System.currentTimeMillis()
+        OrionWorkflowRuntimeBus.publish(
+            OrionWorkflowRuntimeSnapshot(
+                workflowId = workflowId,
+                goal = cleanGoal,
+                state = "RUNNING",
+                providerLabel = "${bridgeConfig.providerType.displayName} (${bridgeConfig.modelId})",
+                currentStep = 0,
+                totalSteps = clampedTurns,
+                maxSteps = clampedTurns,
+                startedAtMs = startedNow,
+                updatedAtMs = startedNow,
+                lastActionSummary = "Initializing live AI automation loop",
+                history = listOf("Started workflow $workflowId with ${bridgeConfig.providerType.id}")
+            )
+        )
 
         activeExecutionJob = scope.launch(Dispatchers.IO) {
             OrionVisionStateHolder.setAutomationSessionActive(true)
@@ -207,9 +237,9 @@ class OrionTaskOrchestrator(
                     modelId = bridgeConfig.modelId,
                     status = "EXECUTING",
                     currentStepIndex = 0,
-                    totalSteps = maxTurns,
+                    totalSteps = clampedTurns,
                     retryCount = 0,
-                    checkpointNote = "Live AI Bridge session $sessionId (${bridgeConfig.providerType.displayName}).",
+                    checkpointNote = "Live AI Bridge session $sessionId / $workflowId (${bridgeConfig.providerType.displayName}).",
                     createdAt = now,
                     updatedAt = now
                 )
@@ -221,14 +251,14 @@ class OrionTaskOrchestrator(
                 component = "Conversation Bridge",
                 eventType = "BRIDGE_SESSION_START",
                 summary = "Started live AI-controlled bridge session for '$cleanGoal'.",
-                evidence = "sessionId=$sessionId, provider=${bridgeConfig.providerType.id}, model=${bridgeConfig.modelId}"
+                evidence = "workflowId=$workflowId, sessionId=$sessionId, provider=${bridgeConfig.providerType.id}, model=${bridgeConfig.modelId}"
             )
 
             _commandCenterState.value = _commandCenterState.value.copy(
                 activeMissionId = taskId,
                 currentMissionTitle = cleanGoal,
                 completedSteps = 0,
-                totalSteps = maxTurns,
+                totalSteps = clampedTurns,
                 activeRetryCount = 0,
                 maxRetries = maxRetries,
                 isPaused = false,
@@ -371,7 +401,8 @@ class OrionTaskOrchestrator(
                     val validation = actionValidator.validate(
                         step = candidateStep,
                         observed = beforeScreen,
-                        preserveOriginalWeightsLock = preserveOriginalWeightsLock
+                        preserveOriginalWeightsLock = preserveOriginalWeightsLock,
+                        autonomyLevel = activeAutonomyLevel
                     )
 
                     val stepRowId = dao.insertAgentStep(
@@ -493,6 +524,15 @@ class OrionTaskOrchestrator(
                             currentAppLabel = afterScreen.activeAppName,
                             observedScreenSummary = afterUnderstanding.stateSummary
                         )
+                        OrionWorkflowRuntimeBus.update { wf ->
+                            wf.copy(
+                                currentStep = verifiedSteps,
+                                recoveryAttempts = totalRetries,
+                                updatedAtMs = System.currentTimeMillis(),
+                                lastActionSummary = "${validation.enforcedStep.title} -> verified",
+                                history = (wf.history + "Step $turnNum: ${validation.enforcedStep.title} [VERIFIED]").takeLast(20)
+                            )
+                        }
                     } else {
                         totalRetries++
                         updateStepStatus(
@@ -501,6 +541,15 @@ class OrionTaskOrchestrator(
                             verification.failureDiagnosis ?: "Verification failed",
                             verification.evidenceSummary
                         )
+                        OrionWorkflowRuntimeBus.update { wf ->
+                            wf.copy(
+                                state = "RECOVERING",
+                                recoveryAttempts = totalRetries,
+                                updatedAtMs = System.currentTimeMillis(),
+                                lastActionSummary = "Recovery retry $totalRetries/$maxRetries: ${verification.failureDiagnosis.orEmpty()}",
+                                history = (wf.history + "Step $turnNum failed -> retry $totalRetries").takeLast(20)
+                            )
+                        }
                         if (totalRetries > maxRetries) {
                             markMissionHalted(taskId, "Reached bounded retry limit ($maxRetries): ${verification.failureDiagnosis}")
                             return@launch
@@ -521,6 +570,16 @@ class OrionTaskOrchestrator(
                                 checkpointNote = "AI verified goal complete after $verifiedSteps steps.",
                                 updatedAt = System.currentTimeMillis()
                             )
+                        )
+                    }
+                    OrionWorkflowRuntimeBus.update { wf ->
+                        wf.copy(
+                            state = "COMPLETED",
+                            currentStep = verifiedSteps,
+                            recoveryAttempts = totalRetries,
+                            updatedAtMs = System.currentTimeMillis(),
+                            finalResult = "Completed cleanly after $verifiedSteps verified interactions.",
+                            history = (wf.history + "COMPLETED ($verifiedSteps verified steps)").takeLast(20)
                         )
                     }
                     _commandCenterState.value = _commandCenterState.value.copy(
@@ -1221,8 +1280,16 @@ class OrionTaskOrchestrator(
         _commandCenterState.value = _commandCenterState.value.copy(
             phase = if (isEmergency) AgentLoopPhase.EMERGENCY_STOPPED else AgentLoopPhase.PAUSED,
             aiReasoningSummary = reason,
-            plannedNextAction = if (isEmergency) "Emergency Stopped" else "Paused — Resume available in Automation"
+            plannedNextAction = if (isEmergency) "Emergency Stopped" else "Paused — Resume available in Workflows"
         )
+        OrionWorkflowRuntimeBus.update { wf ->
+            wf.copy(
+                state = if (isEmergency) "STOPPED" else "PAUSED",
+                updatedAtMs = System.currentTimeMillis(),
+                finalResult = reason,
+                history = (wf.history + "${if (isEmergency) "STOPPED" else "PAUSED"}: $reason").takeLast(20)
+            )
+        }
     }
 
     private suspend fun logAudit(

@@ -6,6 +6,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.orion.ui.screens.OrionAgentAppRoot
@@ -47,8 +49,9 @@ class MainActivity : ComponentActivity() {
         inAppUpdateCoordinator.checkForImmediateUpdate(isManualTrigger = false)
 
         setContent {
-            OrionTheme {
-                val agentViewModel: OrionAgentViewModel = viewModel()
+            val agentViewModel: OrionAgentViewModel = viewModel()
+            val prefs by agentViewModel.userPreferences.collectAsStateWithLifecycle()
+            OrionTheme(themeMode = prefs.themeMode) {
                 OrionAgentAppRoot(viewModel = agentViewModel)
             }
         }

@@ -95,17 +95,19 @@ jobs:
             echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> "$GITHUB_ENV"
           else
             echo "No UPLOAD_KEYSTORE_BASE64 secret configured; generating installable CI release signing key..."
+            EPHEMERAL_PASS="$(openssl rand -hex 16)"
+            echo "::add-mask::${EPHEMERAL_PASS}"
             keytool -genkeypair -v \
               -keystore my-upload-key.jks \
-              -storepass orionrelease123 \
+              -storepass "${EPHEMERAL_PASS}" \
               -alias upload \
-              -keypass orionrelease123 \
+              -keypass "${EPHEMERAL_PASS}" \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Project Orion AI Agent,OU=Mobile OS,O=Nirexion,C=US"
-            echo "STORE_PASSWORD=orionrelease123" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=orionrelease123" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${EPHEMERAL_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${EPHEMERAL_PASS}" >> "$GITHUB_ENV"
           fi
           echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
 
@@ -153,7 +155,6 @@ jobs:
 
       - name: Publish Direct Downloadable APKs to GitHub Releases
         if: ${{ github.event_name != 'pull_request' }}
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -164,21 +165,19 @@ jobs:
             exit 1
           fi
 
-          RELEASE_NOTES="Direct installable Android APKs for ORION (\`com.nirexion.orion\`) built from commit \`${GITHUB_SHA}\` (no .zip wrapper)."
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          RELEASE_TAG="v1.0-build.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}-${SHORT_SHA}"
+          RELEASE_NOTES="Direct installable Android APKs for ORION (\`com.nirexion.orion\`) built from commit \`${GITHUB_SHA}\` (Build #${GITHUB_RUN_NUMBER}, no .zip wrapper)."
 
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest "${APK_FILES[@]}" --clobber
-            gh release edit latest \
-              --target "$GITHUB_SHA" \
-              --title "ORION Android APK (Latest)" \
-              --notes "$RELEASE_NOTES"
-          else
-            gh release create latest "${APK_FILES[@]}" \
-              --target "$GITHUB_SHA" \
-              --title "ORION Android APK (Latest)" \
-              --notes "$RELEASE_NOTES" \
-              --latest
-          fi
+          # Create a fresh unique release tag per build so GitHub Immutable Releases never fail with HTTP 422,
+          # while --latest automatically updates https://github.com/<repo>/releases/latest.
+          gh release create "$RELEASE_TAG" "${APK_FILES[@]}" \
+            --target "$GITHUB_SHA" \
+            --title "ORION Android APK (Build #${GITHUB_RUN_NUMBER})" \
+            --notes "$RELEASE_NOTES" \
+            --latest
+
+          echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
 
       - name: Publish APK Build Summary
         run: |
@@ -186,4 +185,5 @@ jobs:
           echo "- **Package Name:** \`com.nirexion.orion\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Minimum SDK:** API 26 (Android 8.0) | **Target SDK:** API 36 (36.1)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Direct Raw APK Artifacts (No .zip):** Download \`Orion-debug.apk\` and \`Orion-release.apk\` directly from the Artifacts section below." >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Direct GitHub Release Download:** [Releases → latest](https://github.com/${GITHUB_REPOSITORY}/releases/tag/latest)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Latest GitHub Release:** [Releases → Latest](https://github.com/${GITHUB_REPOSITORY}/releases/latest)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Direct APK Download:** [Orion-release.apk](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Orion-release.apk) | [Orion-debug.apk](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Orion-debug.apk)" >> "$GITHUB_STEP_SUMMARY"

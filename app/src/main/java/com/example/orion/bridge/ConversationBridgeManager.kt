@@ -116,6 +116,22 @@ class ConversationBridgeManager(
             )
         }
 
+        // Security & Privacy Consent Guard: require explicit user opt-in before transmitting screen data to external cloud providers
+        val isExternalCloudEndpoint = !config.providerType.isLocalModel &&
+            !config.endpointUrl.contains("127.0.0.1") &&
+            !config.endpointUrl.contains("localhost")
+        if (isExternalCloudEndpoint && !config.allowExternalScreenTransmission) {
+            return BridgeProviderResponse(
+                ok = false,
+                providerId = config.providerType.id,
+                modelId = config.modelId,
+                screenInterpretation = "Blocked by Privacy Consent Guard: External screen transmission is disabled.",
+                structuredAction = null,
+                errorCode = "EXTERNAL_CONSENT_REQUIRED",
+                errorMessage = "Enable 'Allow External Screen Transmission' in Security Settings before sending Android screen observations to ${config.providerType.displayName}, or switch to local SPIKE/Ollama."
+            )
+        }
+
         val boundTurn = turn.copy(
             providerConversationId = turn.providerConversationId?.ifBlank { null }
                 ?: current.providerConversationId.ifBlank { null },
@@ -236,8 +252,23 @@ class ConversationBridgeManager(
         }
     }
 
+    suspend fun checkProviderHealth(config: BridgeProviderConfig): ProviderHealthStatus {
+        val adapter = adapters[config.providerType]
+            ?: return ProviderHealthStatus(
+                providerType = config.providerType,
+                healthy = false,
+                message = "No adapter registered for ${config.providerType.displayName}."
+            )
+        return adapter.checkHealth(config)
+    }
+
+    fun cancelActiveProviderRequest(providerType: BridgeProviderType) {
+        adapters[providerType]?.cancelActiveRequest()
+    }
+
     companion object {
         fun defaultAdapters(): Map<BridgeProviderType, AiProviderAdapter> = mapOf(
+            BridgeProviderType.SPIKE to com.example.orion.spike.SpikeAiProviderBridgeAdapter(),
             BridgeProviderType.OPENAI to OpenAiResponsesAdapter(),
             BridgeProviderType.GEMINI to GeminiMultimodalAdapter(),
             BridgeProviderType.ANTHROPIC to AnthropicMultimodalAdapter(),

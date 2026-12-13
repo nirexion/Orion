@@ -40,7 +40,8 @@ data class McpServerRuntimeState(
     val scopeMode: String = "ENTIRE_SCREEN", // "ENTIRE_SCREEN" or "SELECTED_APP"
     val targetAppPackage: String = "",
     val targetAppLabel: String = "",
-    val lastStatusMessage: String = "Start the MCP Server to let ChatGPT, Claude, or Gemini control Android without any AI API key.",
+    val autonomyLevel: Int = 2,
+    val lastStatusMessage: String = "Start the MCP Server to connect SPIKE, ChatGPT, Claude, or Gemini to Android.",
     val pendingApproval: McpPendingApproval? = null,
     val recentCalls: List<McpToolCallRecord> = emptyList()
 ) {
@@ -456,14 +457,14 @@ class OrionMcpProtocolEngine(
 
     companion object {
         const val SERVER_NAME = "orion-android-mcp"
-        const val SERVER_VERSION = "1.0.0"
+        const val SERVER_VERSION = "2.0.0"
 
         const val SERVER_INSTRUCTIONS =
-            "ORION connects your chat directly to the user's Android device via an embedded on-device MCP server. " +
-                "Always call `get_screen` (or `colab_inspect_state` inside Google Colab) before tapping or typing so you see verified UI controls. " +
-                "Use `open_app` with an app name (like 'Instagram' or 'Chrome') or package name, `tap`, `swipe`, `type_text`, and `press_back` to control Android. " +
-                "Every action automatically re-observes the screen to verify whether the UI changed. " +
-                "Password, 2FA, and OAuth screens are automatically blanked for user privacy."
+            "ORION exposes real, verified Android device observation and control via MCP. " +
+                "Always call `observe_screen` or `get_accessibility_tree` before tapping or typing so you act on real UI controls. " +
+                "Use `open_app`, `open_url`, `tap_element`, `long_press_element`, `type_text`, `swipe`, `swipe_or_scroll`, `press_back`, " +
+                "and workflow tools (`execute_workflow`, `get_workflow_status`, `stop_workflow`). " +
+                "Every interaction respects ORION Autonomy Levels 0-4, re-observes to verify results, and redacts password/2FA/OAuth screens."
 
         fun buildResourceDefinitions(): List<Map<String, Any>> = listOf(
             mapOf(
@@ -471,6 +472,18 @@ class OrionMcpProtocolEngine(
                 "name" to "Live Android Screen & UI Hierarchy",
                 "description" to "Current sanitized Android foreground app, Accessibility UI tree, and OCR text.",
                 "mimeType" to "text/plain"
+            ),
+            mapOf(
+                "uri" to "orion://accessibility/tree",
+                "name" to "Structured Android Accessibility Tree",
+                "description" to "JSON tree of visible UI elements with coordinates, labels, view IDs, and screen states.",
+                "mimeType" to "application/json"
+            ),
+            mapOf(
+                "uri" to "orion://workflow/status",
+                "name" to "Active ORION Workflow Status",
+                "description" to "Real-time task ID, state, progress, recovery state, and history of active workflow.",
+                "mimeType" to "application/json"
             ),
             mapOf(
                 "uri" to "orion://colab/state",
@@ -481,26 +494,15 @@ class OrionMcpProtocolEngine(
             mapOf(
                 "uri" to "orion://device/status",
                 "name" to "ORION Device Readiness Status",
-                "description" to "Accessibility, MediaProjection vision, overlay HUD, and safety policy status.",
+                "description" to "Accessibility, MediaProjection vision, autonomy level, overlay HUD, and safety policy status.",
                 "mimeType" to "application/json"
             )
         )
 
         fun buildToolDefinitions(): List<Map<String, Any>> = listOf(
             toolSpec(
-                name = "open_app",
-                description = "Launch an installed Android app by display name or package name (e.g., 'Instagram', 'com.instagram.android', 'Chrome', 'WhatsApp', 'YouTube', 'Settings'). Respects selected-app scope when pinned.",
-                properties = mapOf(
-                    "app" to mapOf("type" to "string", "description" to "App display name (e.g., 'Instagram') or Android package name (e.g., 'com.instagram.android')."),
-                    "package_name" to mapOf("type" to "string", "description" to "Optional explicit Android package name.")
-                ),
-                required = emptyList(),
-                readOnly = false,
-                destructive = false
-            ),
-            toolSpec(
-                name = "get_screen",
-                description = "Capture the current Android screen using Accessibility UI hierarchy, on-device OCR, and an authorized live screenshot (JPEG image block when Vision is active). Automatically redacts password and OAuth screens.",
+                name = "observe_screen",
+                description = "Capture the current Android screen using Accessibility UI hierarchy, on-device ML Kit OCR, and an authorized JPEG screenshot (when MediaProjection Vision is active). Automatically redacts password, 2FA, and OAuth screens. (Backward-compatible alias: get_screen).",
                 properties = mapOf(
                     "include_screenshot" to mapOf(
                         "type" to "boolean",
@@ -512,8 +514,8 @@ class OrionMcpProtocolEngine(
                 destructive = false
             ),
             toolSpec(
-                name = "tap",
-                description = "Tap an Android UI button, link, or control by visible text label, Android view resource ID, or fallback screen coordinates, then verify the resulting screen change.",
+                name = "tap_element",
+                description = "Tap an Android UI button, link, or control preferentially via semantic Accessibility node (visible text label or Android viewIdResourceName), with optional coordinate fallback, then verify whether the screen changed. (Backward-compatible alias: tap).",
                 properties = mapOf(
                     "target_text" to mapOf("type" to "string", "description" to "Visible label or content description to tap (e.g., 'Search', 'Connect', 'Run cell')."),
                     "text" to mapOf("type" to "string", "description" to "Alias for target_text."),
@@ -527,42 +529,8 @@ class OrionMcpProtocolEngine(
                 destructive = false
             ),
             toolSpec(
-                name = "swipe",
-                description = "Swipe or scroll the current Android screen in a direction (up, down, left, or right).",
-                properties = mapOf(
-                    "direction" to mapOf(
-                        "type" to "string",
-                        "enum" to listOf("down", "up", "left", "right"),
-                        "description" to "Swipe or scroll direction."
-                    )
-                ),
-                required = listOf("direction"),
-                readOnly = false,
-                destructive = false
-            ),
-            toolSpec(
-                name = "type_text",
-                description = "Type text or Python code into a focused or targeted editable field on Android (or copy & paste into a Google Colab cell), then verify the screen state.",
-                properties = mapOf(
-                    "text" to mapOf("type" to "string", "description" to "Text or Python code to input."),
-                    "target_field" to mapOf("type" to "string", "description" to "Optional label or hint of the input field to target."),
-                    "use_clipboard_paste" to mapOf("type" to "boolean", "description" to "Set true for multiline Python code or Colab code editors.")
-                ),
-                required = listOf("text"),
-                readOnly = false,
-                destructive = false
-            ),
-            toolSpec(
-                name = "press_back",
-                description = "Press the Android system Back navigation button and verify the resulting screen.",
-                properties = emptyMap(),
-                required = emptyList(),
-                readOnly = false,
-                destructive = false
-            ),
-            toolSpec(
                 name = "long_press_element",
-                description = "Long-press a visible UI element or screen coordinate on Android.",
+                description = "Long-press a visible UI element by label/resource ID or fallback screen coordinate on Android and verify the resulting UI state.",
                 properties = mapOf(
                     "target_text" to mapOf("type" to "string", "description" to "Visible label to long-press."),
                     "resource_id" to mapOf("type" to "string", "description" to "Optional Android viewIdResourceName."),
@@ -574,20 +542,131 @@ class OrionMcpProtocolEngine(
                 destructive = false
             ),
             toolSpec(
-                name = "open_url",
-                description = "Open an https:// or http:// URL (such as a Google Colab notebook or GitHub repository) in the Android browser.",
+                name = "type_text",
+                description = "Type text or code into a focused or targeted editable field on Android (or stage via clipboard paste for multiline code), then verify the screen state.",
                 properties = mapOf(
-                    "url" to mapOf("type" to "string", "description" to "Full https:// URL to open on the phone.")
+                    "text" to mapOf("type" to "string", "description" to "Text or code to input."),
+                    "target_field" to mapOf("type" to "string", "description" to "Optional label or hint of the editable input field."),
+                    "use_clipboard_paste" to mapOf("type" to "boolean", "description" to "Set true for multiline code or rich web editors.")
+                ),
+                required = listOf("text"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "swipe",
+                description = "Perform a directional touch swipe gesture on the current Android screen (up, down, left, or right).",
+                properties = mapOf(
+                    "direction" to mapOf(
+                        "type" to "string",
+                        "enum" to listOf("down", "up", "left", "right"),
+                        "description" to "Swipe gesture direction."
+                    )
+                ),
+                required = listOf("direction"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "swipe_or_scroll",
+                description = "Scroll a scrollable Accessibility container or fall back to a directional swipe gesture (up, down, left, or right) and verify content movement.",
+                properties = mapOf(
+                    "direction" to mapOf(
+                        "type" to "string",
+                        "enum" to listOf("down", "up", "left", "right"),
+                        "description" to "Scroll or swipe direction."
+                    )
+                ),
+                required = listOf("direction"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "press_back",
+                description = "Press the Android system Back navigation button via AccessibilityService and verify the resulting foreground screen.",
+                properties = emptyMap(),
+                required = emptyList(),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "open_app",
+                description = "Launch an installed Android app by display name or package name (e.g., 'Chrome', 'com.android.chrome', 'Settings'). Respects Selected-App scope when pinned.",
+                properties = mapOf(
+                    "app" to mapOf("type" to "string", "description" to "App display name (e.g., 'Chrome') or Android package name."),
+                    "package_name" to mapOf("type" to "string", "description" to "Optional explicit Android package name.")
+                ),
+                required = emptyList(),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "open_url",
+                description = "Open an https:// or http:// URL in the Android browser and verify foreground transition.",
+                properties = mapOf(
+                    "url" to mapOf("type" to "string", "description" to "Full https:// or http:// URL to open on Android.")
                 ),
                 required = listOf("url"),
                 readOnly = false,
                 destructive = false
             ),
             toolSpec(
-                name = "list_installed_apps",
-                description = "List real launchable Android apps installed on the user's phone (display name and package name) so you can open the exact app needed for a task.",
+                name = "get_device_status",
+                description = "Return real ORION Android readiness telemetry: Accessibility service status, live MediaProjection status, foreground app, autonomy level (0-4), work scope, and active workflow state.",
+                properties = emptyMap(),
+                required = emptyList(),
+                readOnly = true,
+                destructive = false
+            ),
+            toolSpec(
+                name = "get_installed_apps",
+                description = "List launchable Android apps installed on the device (display label and package name) with optional substring filter. (Backward-compatible alias: list_installed_apps).",
                 properties = mapOf(
-                    "filter" to mapOf("type" to "string", "description" to "Optional substring to filter app names or packages.")
+                    "filter" to mapOf("type" to "string", "description" to "Optional substring to filter app labels or packages.")
+                ),
+                required = emptyList(),
+                readOnly = true,
+                destructive = false
+            ),
+            toolSpec(
+                name = "execute_workflow",
+                description = "Start a supervised multi-step Android automation workflow with unique task ID, step verification, recovery, and autonomy-level guardrails.",
+                properties = mapOf(
+                    "goal" to mapOf("type" to "string", "description" to "Natural-language automation objective (e.g., 'Open Chrome, search for Python tutorials, and open python.org')."),
+                    "max_steps" to mapOf("type" to "integer", "description" to "Optional maximum step budget (clamped by active autonomy level)."),
+                    "provider" to mapOf("type" to "string", "description" to "Optional reasoning provider override (SPIKE, OPENAI, GEMINI, ANTHROPIC, OLLAMA, CUSTOM).")
+                ),
+                required = listOf("goal"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "stop_workflow",
+                description = "Immediately stop and cancel any running ORION multi-step automation workflow.",
+                properties = mapOf(
+                    "workflow_id" to mapOf("type" to "string", "description" to "Optional workflow ID to stop (defaults to active workflow)."),
+                    "reason" to mapOf("type" to "string", "description" to "Optional human-readable stop reason.")
+                ),
+                required = emptyList(),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "get_workflow_status",
+                description = "Inspect the live state, task ID, progress, recovery count, execution history, and final result of the active or most recent automation workflow.",
+                properties = mapOf(
+                    "workflow_id" to mapOf("type" to "string", "description" to "Optional workflow ID filter.")
+                ),
+                required = emptyList(),
+                readOnly = true,
+                destructive = false
+            ),
+            toolSpec(
+                name = "get_accessibility_tree",
+                description = "Return a structured JSON representation of the live Android Accessibility UI tree including coordinates, labels, view resource IDs, interactive flags, confidence scores, and detected loading/dialog/error states.",
+                properties = mapOf(
+                    "interactive_only" to mapOf("type" to "boolean", "description" to "When true, return only clickable, editable, or scrollable nodes (default false)."),
+                    "max_nodes" to mapOf("type" to "integer", "description" to "Maximum UI nodes to return (1-120, default 60).")
                 ),
                 required = emptyList(),
                 readOnly = true,
@@ -610,14 +689,6 @@ class OrionMcpProtocolEngine(
             toolSpec(
                 name = "colab_inspect_state",
                 description = "Inspect the visible Google Colab notebook state on Android: runtime connection, GPU/RAM readout, visible Colab toolbar controls, and any Python tracebacks or CUDA/missing-file errors.",
-                properties = emptyMap(),
-                required = emptyList(),
-                readOnly = true,
-                destructive = false
-            ),
-            toolSpec(
-                name = "get_device_status",
-                description = "Check ORION Android automation readiness: Accessibility service status, live Vision capture status, foreground app, and safety locks.",
                 properties = emptyMap(),
                 required = emptyList(),
                 readOnly = true,
