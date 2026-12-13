@@ -30,6 +30,7 @@ data class McpServerRuntimeState(
     val isPaused: Boolean = false,
     val emergencyStopped: Boolean = false,
     val port: Int = 8765,
+    val addressName: String = "orion.open",
     val localLanIp: String = "127.0.0.1",
     val publicTunnelUrl: String = "",
     val activeSessionsCount: Int = 0,
@@ -43,19 +44,127 @@ data class McpServerRuntimeState(
     val pendingApproval: McpPendingApproval? = null,
     val recentCalls: List<McpToolCallRecord> = emptyList()
 ) {
+    val sanitizedAddressName: String
+        get() = sanitizeAddressName(addressName)
     val isAppScoped: Boolean get() = scopeMode == "SELECTED_APP" && targetAppPackage.isNotBlank()
     val scopeDisplayLabel: String
         get() = if (isAppScoped) "App: ${targetAppLabel.ifBlank { targetAppPackage }}" else "Entire Screen (Any Work)"
     val lanMcpEndpoint: String get() = "http://$localLanIp:$port/mcp"
     val lanSseEndpoint: String get() = "http://$localLanIp:$port/sse"
+    val activeCustomAddressInput: String
+        get() = publicTunnelUrl.trim().ifBlank { addressName.trim() }
     val effectiveConnectorUrl: String
-        get() = publicTunnelUrl.trim().trimEnd('/').let { tunnel ->
-            when {
-                tunnel.isEmpty() -> lanMcpEndpoint
-                tunnel.endsWith("/mcp") -> tunnel
-                else -> "$tunnel/mcp"
+        get() = buildEffectiveConnectorUrl(
+            customAddressOrUrl = activeCustomAddressInput,
+            localLanIp = localLanIp,
+            port = port
+        )
+    val isPublicHttpsTunnel: Boolean
+        get() = effectiveConnectorUrl.startsWith("https://", ignoreCase = true)
+    val displayHostLabel: String
+        get() = extractDisplayHost(effectiveConnectorUrl).ifBlank { "$localLanIp:$port" }
+
+    companion object {
+        private val PUBLIC_TUNNEL_SUFFIXES = listOf(
+            ".trycloudflare.com",
+            ".ngrok-free.app",
+            ".ngrok.io",
+            ".ngrok.app",
+            ".ts.net",
+            ".loca.lt",
+            ".serveo.net",
+            ".cloudflareaccess.com"
+        )
+
+        fun sanitizeAddressName(raw: String): String {
+            val cleaned = raw.trim()
+                .lowercase()
+                .replace(Regex("^https?://"), "")
+                .substringBefore('/')
+                .replace(Regex("[^a-z0-9-]+"), "-")
+                .replace(Regex("-{2,}"), "-")
+                .trim('-')
+                .take(32)
+            return cleaned.ifEmpty { "orion-android" }
+        }
+
+        /**
+         * Validates a user-entered custom MCP address name (e.g., "orion.open", "http://Orion.open/mcp")
+         * or public HTTPS tunnel URL (e.g., "https://abc.trycloudflare.com").
+         * Returns null when valid, or an explanatory error message when invalid.
+         */
+        fun validateAddressInput(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null // Empty resets to local LAN IP
+            if (trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+                return "Address cannot contain spaces or control characters."
+            }
+            if (trimmed.contains("://")) {
+                val lower = trimmed.lowercase()
+                if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                    return "Only http:// or https:// links are supported."
+                }
+                val hostPart = trimmed.substringAfter("://").substringBefore('/')
+                if (hostPart.isBlank() || hostPart.contains("..")) {
+                    return "Enter a valid hostname or domain (for example orion.open)."
+                }
+                return null
+            }
+            if (trimmed.contains("..") || trimmed.startsWith(".") || trimmed.endsWith(".")) {
+                return "Enter a valid address name (for example orion.open or your tunnel domain)."
+            }
+            val authority = trimmed.substringBefore('/')
+            if (authority.contains(':')) {
+                val portStr = authority.substringAfter(':')
+                val portNum = portStr.toIntOrNull()
+                if (portNum == null || portNum !in 1..65535) {
+                    return "Only http:// or https:// links or host:port addresses are supported."
+                }
+            }
+            val hostOnly = authority.substringBefore(':')
+            val validHost = Regex("^[a-zA-Z0-9.-]{1,128}$").matches(hostOnly)
+            return if (validHost) null else "Use letters, numbers, dots, or hyphens (for example orion.open)."
+        }
+
+        fun buildEffectiveConnectorUrl(
+            customAddressOrUrl: String,
+            localLanIp: String,
+            port: Int
+        ): String {
+            val raw = customAddressOrUrl.trim().trimEnd('/')
+            if (raw.isEmpty() || validateAddressInput(raw) != null) {
+                return "http://$localLanIp:$port/mcp"
+            }
+
+            val normalizedBase = if (raw.startsWith("http://", ignoreCase = true) ||
+                raw.startsWith("https://", ignoreCase = true)
+            ) {
+                val scheme = raw.substringBefore("://").lowercase()
+                val rest = raw.substringAfter("://")
+                val host = rest.substringBefore('/').lowercase()
+                val path = rest.substringAfter('/', missingDelimiterValue = "")
+                if (path.isEmpty()) "$scheme://$host" else "$scheme://$host/$path"
+            } else {
+                val host = raw.substringBefore('/').lowercase()
+                val path = raw.substringAfter('/', missingDelimiterValue = "")
+                val useHttps = PUBLIC_TUNNEL_SUFFIXES.any { host.endsWith(it) }
+                val scheme = if (useHttps) "https" else "http"
+                if (path.isEmpty()) "$scheme://$host" else "$scheme://$host/$path"
+            }
+
+            return if (normalizedBase.endsWith("/mcp", ignoreCase = true)) {
+                normalizedBase
+            } else {
+                "$normalizedBase/mcp"
             }
         }
+
+        fun extractDisplayHost(url: String): String {
+            return url.trim()
+                .substringAfter("://", missingDelimiterValue = url)
+                .substringBefore('/')
+        }
+    }
 }
 
 /**
@@ -350,8 +459,9 @@ class OrionMcpProtocolEngine(
         const val SERVER_VERSION = "1.0.0"
 
         const val SERVER_INSTRUCTIONS =
-            "ORION connects your chat directly to the user's Android device. " +
-                "Always call `observe_screen` (or `colab_inspect_state` when inside Google Colab) before tapping or typing so you see verified UI controls. " +
+            "ORION connects your chat directly to the user's Android device via an embedded on-device MCP server. " +
+                "Always call `get_screen` (or `colab_inspect_state` inside Google Colab) before tapping or typing so you see verified UI controls. " +
+                "Use `open_app` with an app name (like 'Instagram' or 'Chrome') or package name, `tap`, `swipe`, `type_text`, and `press_back` to control Android. " +
                 "Every action automatically re-observes the screen to verify whether the UI changed. " +
                 "Password, 2FA, and OAuth screens are automatically blanked for user privacy."
 
@@ -378,8 +488,19 @@ class OrionMcpProtocolEngine(
 
         fun buildToolDefinitions(): List<Map<String, Any>> = listOf(
             toolSpec(
-                name = "observe_screen",
-                description = "Observe the current Android screen using Accessibility UI hierarchy, on-device OCR, and an authorized live screenshot (JPEG image block when Vision is active). Automatically redacts password and OAuth screens.",
+                name = "open_app",
+                description = "Launch an installed Android app by display name or package name (e.g., 'Instagram', 'com.instagram.android', 'Chrome', 'WhatsApp', 'YouTube', 'Settings'). Respects selected-app scope when pinned.",
+                properties = mapOf(
+                    "app" to mapOf("type" to "string", "description" to "App display name (e.g., 'Instagram') or Android package name (e.g., 'com.instagram.android')."),
+                    "package_name" to mapOf("type" to "string", "description" to "Optional explicit Android package name.")
+                ),
+                required = emptyList(),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "get_screen",
+                description = "Capture the current Android screen using Accessibility UI hierarchy, on-device OCR, and an authorized live screenshot (JPEG image block when Vision is active). Automatically redacts password and OAuth screens.",
                 properties = mapOf(
                     "include_screenshot" to mapOf(
                         "type" to "boolean",
@@ -391,18 +512,11 @@ class OrionMcpProtocolEngine(
                 destructive = false
             ),
             toolSpec(
-                name = "colab_inspect_state",
-                description = "Inspect the visible Google Colab notebook state on Android: runtime connection, GPU/RAM readout, visible Colab toolbar controls, and any Python tracebacks or CUDA/missing-file errors.",
-                properties = emptyMap(),
-                required = emptyList(),
-                readOnly = true,
-                destructive = false
-            ),
-            toolSpec(
-                name = "tap_element",
+                name = "tap",
                 description = "Tap an Android UI button, link, or control by visible text label, Android view resource ID, or fallback screen coordinates, then verify the resulting screen change.",
                 properties = mapOf(
-                    "target_text" to mapOf("type" to "string", "description" to "Visible label or content description to tap (e.g., 'Connect', 'Run cell', '+ Code')."),
+                    "target_text" to mapOf("type" to "string", "description" to "Visible label or content description to tap (e.g., 'Search', 'Connect', 'Run cell')."),
+                    "text" to mapOf("type" to "string", "description" to "Alias for target_text."),
                     "resource_id" to mapOf("type" to "string", "description" to "Optional Android viewIdResourceName."),
                     "x" to mapOf("type" to "number", "description" to "Optional fallback X coordinate in pixels."),
                     "y" to mapOf("type" to "number", "description" to "Optional fallback Y coordinate in pixels."),
@@ -413,15 +527,16 @@ class OrionMcpProtocolEngine(
                 destructive = false
             ),
             toolSpec(
-                name = "long_press_element",
-                description = "Long-press a visible UI element or screen coordinate on Android.",
+                name = "swipe",
+                description = "Swipe or scroll the current Android screen in a direction (up, down, left, or right).",
                 properties = mapOf(
-                    "target_text" to mapOf("type" to "string", "description" to "Visible label to long-press."),
-                    "resource_id" to mapOf("type" to "string", "description" to "Optional Android viewIdResourceName."),
-                    "x" to mapOf("type" to "number", "description" to "Optional fallback X coordinate."),
-                    "y" to mapOf("type" to "number", "description" to "Optional fallback Y coordinate.")
+                    "direction" to mapOf(
+                        "type" to "string",
+                        "enum" to listOf("down", "up", "left", "right"),
+                        "description" to "Swipe or scroll direction."
+                    )
                 ),
-                required = emptyList(),
+                required = listOf("direction"),
                 readOnly = false,
                 destructive = false
             ),
@@ -438,16 +553,23 @@ class OrionMcpProtocolEngine(
                 destructive = false
             ),
             toolSpec(
-                name = "swipe_or_scroll",
-                description = "Scroll or swipe the current Android screen (up, down, left, or right).",
+                name = "press_back",
+                description = "Press the Android system Back navigation button and verify the resulting screen.",
+                properties = emptyMap(),
+                required = emptyList(),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "long_press_element",
+                description = "Long-press a visible UI element or screen coordinate on Android.",
                 properties = mapOf(
-                    "direction" to mapOf(
-                        "type" to "string",
-                        "enum" to listOf("down", "up", "left", "right"),
-                        "description" to "Scroll/swipe direction."
-                    )
+                    "target_text" to mapOf("type" to "string", "description" to "Visible label to long-press."),
+                    "resource_id" to mapOf("type" to "string", "description" to "Optional Android viewIdResourceName."),
+                    "x" to mapOf("type" to "number", "description" to "Optional fallback X coordinate."),
+                    "y" to mapOf("type" to "number", "description" to "Optional fallback Y coordinate.")
                 ),
-                required = listOf("direction"),
+                required = emptyList(),
                 readOnly = false,
                 destructive = false
             ),
@@ -472,16 +594,6 @@ class OrionMcpProtocolEngine(
                 destructive = false
             ),
             toolSpec(
-                name = "open_app",
-                description = "Launch an installed Android app by package name or common app name (e.g., 'Chrome', 'GitHub', 'Drive', 'Termux', 'Settings'). Respects selected-app scope when pinned.",
-                properties = mapOf(
-                    "app" to mapOf("type" to "string", "description" to "App display name or Android package name.")
-                ),
-                required = listOf("app"),
-                readOnly = false,
-                destructive = false
-            ),
-            toolSpec(
                 name = "navigate_device",
                 description = "Trigger an Android system navigation action: back, home, or recents.",
                 properties = mapOf(
@@ -493,6 +605,14 @@ class OrionMcpProtocolEngine(
                 ),
                 required = listOf("action"),
                 readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "colab_inspect_state",
+                description = "Inspect the visible Google Colab notebook state on Android: runtime connection, GPU/RAM readout, visible Colab toolbar controls, and any Python tracebacks or CUDA/missing-file errors.",
+                properties = emptyMap(),
+                required = emptyList(),
+                readOnly = true,
                 destructive = false
             ),
             toolSpec(

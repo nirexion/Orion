@@ -117,9 +117,12 @@ class OrionMcpHttpServer(
                 return
             }
 
+            val routePath = normalizeMcpRoute(parsed.path)
+
             // Public liveness probe (reveals zero sensitive data, no tools executed)
-            if (parsed.method == "GET" && parsed.path == "/health") {
-                val healthJson = """{"status":"ok","server":"${OrionMcpProtocolEngine.SERVER_NAME}","version":"${OrionMcpProtocolEngine.SERVER_VERSION}","auth":"bearer_required"}"""
+            if (parsed.method == "GET" && routePath == "/health") {
+                val activeName = OrionMcpStateBus.state.value.sanitizedAddressName
+                val healthJson = """{"status":"ok","server":"${OrionMcpProtocolEngine.SERVER_NAME}","addressName":"$activeName","version":"${OrionMcpProtocolEngine.SERVER_VERSION}","auth":"bearer_required"}"""
                 writeHttpResponse(
                     output = output,
                     statusCode = 200,
@@ -147,8 +150,8 @@ class OrionMcpHttpServer(
             }
 
             when {
-                // 1. Official Streamable HTTP MCP Endpoint (ChatGPT, Claude Remote MCP, Gemini MCP)
-                parsed.path == "/mcp" && parsed.method == "POST" -> {
+                // 1. Official Streamable HTTP MCP Endpoint (/mcp or /<address-name>/mcp)
+                routePath == "/mcp" && parsed.method == "POST" -> {
                     val incomingSessionId = parsed.headers["mcp-session-id"]?.trim().orEmpty()
                     val sessionId = incomingSessionId.ifEmpty { UUID.randomUUID().toString() }
                     val existingClient = sessions[sessionId]
@@ -175,7 +178,7 @@ class OrionMcpHttpServer(
                     )
                 }
 
-                parsed.path == "/mcp" && parsed.method == "DELETE" -> {
+                routePath == "/mcp" && parsed.method == "DELETE" -> {
                     val sid = parsed.headers["mcp-session-id"]?.trim().orEmpty()
                     if (sid.isNotEmpty()) {
                         sessions.remove(sid)
@@ -192,8 +195,8 @@ class OrionMcpHttpServer(
                     )
                 }
 
-                // 2. Legacy SSE MCP Endpoint (GET /sse + POST /messages?sessionId=...)
-                parsed.path == "/sse" && parsed.method == "GET" -> {
+                // 2. Legacy SSE MCP Endpoint (GET /sse or /<address-name>/sse + POST /messages)
+                routePath == "/sse" && parsed.method == "GET" -> {
                     keepOpenForSse = true
                     socket.soTimeout = 0
                     val sessionId = UUID.randomUUID().toString()
@@ -207,6 +210,8 @@ class OrionMcpHttpServer(
                         )
                     }
 
+                    val slugPrefix = parsed.path.removeSuffix("/sse").trimEnd('/')
+                    val messagesPath = if (slugPrefix.isEmpty()) "/messages" else "$slugPrefix/messages"
                     val header = buildString {
                         append("HTTP/1.1 200 OK\r\n")
                         append("Content-Type: text/event-stream; charset=utf-8\r\n")
@@ -218,7 +223,7 @@ class OrionMcpHttpServer(
                         }
                         append("\r\n")
                         append("event: endpoint\n")
-                        append("data: /messages?sessionId=$sessionId\n\n")
+                        append("data: $messagesPath?sessionId=$sessionId\n\n")
                     }
                     output.write(header.toByteArray(StandardCharsets.UTF_8))
                     output.flush()
@@ -238,7 +243,7 @@ class OrionMcpHttpServer(
                     OrionMcpStateBus.update { it.copy(activeSessionsCount = sessions.size) }
                 }
 
-                parsed.path == "/messages" && parsed.method == "POST" -> {
+                routePath == "/messages" && parsed.method == "POST" -> {
                     val sessionId = parsed.queryParams["sessionId"].orEmpty()
                     val clientLabel = sessions[sessionId]
                         ?: inferClientNameFromUserAgent(parsed.headers["user-agent"])
@@ -471,13 +476,28 @@ class OrionMcpHttpServer(
             }
         }
 
+        private val NAMED_ROUTE_REGEX = Regex("^/[a-z0-9-]{1,32}/(mcp|sse|messages|health)$")
+
+        fun normalizeMcpRoute(rawPath: String): String {
+            val trimmed = rawPath.trim().trimEnd('/').ifEmpty { "/" }
+            if (trimmed == "/mcp" || trimmed == "/sse" || trimmed == "/messages" || trimmed == "/health") {
+                return trimmed
+            }
+            val match = NAMED_ROUTE_REGEX.matchEntire(trimmed.lowercase())
+            if (match != null) {
+                return "/${match.groupValues[1]}"
+            }
+            return trimmed
+        }
+
         /**
-         * Live TCP/HTTP Loopback Self-Test: runs a genuine MCP handshake (`initialize` -> `tools/list` ->
-         * `tools/call: get_device_status`) against the running local Android MCP server.
+         * Live TCP/HTTP Loopback Self-Test: runs a genuine MCP handshake (`initialize` -> `tools/list`)
+         * against the running local Android MCP server using its active address name route.
          */
         suspend fun runLocalHandshakeSelfTest(
             port: Int,
-            bearerToken: String
+            bearerToken: String,
+            addressName: String = "orion.open"
         ): Result<String> = withContext(Dispatchers.IO) {
             runCatching {
                 val client = OkHttpClient.Builder()
@@ -512,11 +532,12 @@ class OrionMcpHttpServer(
                     if (!resp.isSuccessful) error("tools/list failed with HTTP ${resp.code}")
                     resp.body?.string().orEmpty()
                 }
-                val toolCount = Regex("\"name\"\\s*:\\s*\"(observe_screen|colab_inspect_state|tap_element|long_press_element|type_text|swipe_or_scroll|open_url|list_installed_apps|open_app|navigate_device|get_device_status)\"")
+                val toolCount = Regex("\"name\"\\s*:\\s*\"(open_app|get_screen|tap|swipe|type_text|press_back|long_press_element|open_url|list_installed_apps|navigate_device|colab_inspect_state|get_device_status)\"")
                     .findAll(listJson)
                     .count()
 
-                "Live MCP Handshake OK • Session ${sessionId.take(8)}… • $toolCount Android tools verified on port $port"
+                val label = addressName.trim().ifBlank { "127.0.0.1:$port" }
+                "Live MCP Handshake OK • $label • $toolCount Android tools verified on port $port"
             }
         }
     }

@@ -37,7 +37,9 @@ import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
@@ -56,6 +59,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -82,6 +87,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.orion.mcp.McpServerRuntimeState
 import com.example.orion.ui.AiConnectorTarget
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.ui.components.OrionEnergyOrb
@@ -116,6 +122,7 @@ fun OrionMinimalLauncherScreen(
     val visionState by viewModel.visionState.collectAsStateWithLifecycle()
     val overlayState by viewModel.overlayState.collectAsStateWithLifecycle()
     val orbState by viewModel.orbState.collectAsStateWithLifecycle()
+    val inAppUpdateState by viewModel.inAppUpdateState.collectAsStateWithLifecycle()
     val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
     val selfTestResult by viewModel.selfTestResult.collectAsStateWithLifecycle()
 
@@ -252,6 +259,59 @@ fun OrionMinimalLauncherScreen(
                             contentDescription = "MCP Server & Tunnel Settings",
                             tint = OrionPrimaryCyan
                         )
+                    }
+                }
+            }
+
+            // Contextual Google Play Immediate Update Recovery Banner (shown if update available/deferred)
+            AnimatedVisibility(visible = inAppUpdateState.showHomeRecoveryBanner) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = OrionElectricBlue.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, OrionPrimaryCyan.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("in_app_update_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SystemUpdate,
+                            contentDescription = "App Update Available",
+                            tint = OrionPrimaryCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "New ORION Update Ready",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = OrionTextPrimary
+                            )
+                            Text(
+                                text = inAppUpdateState.statusMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OrionTextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = { viewModel.launchImmediateAppUpdateNow() },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OrionElectricBlue,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("home_update_now_button")
+                        ) {
+                            Text("Update Now", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
             }
@@ -573,7 +633,22 @@ fun OrionMinimalLauncherScreen(
                 }
             }
 
-            // 6. Active MCP Endpoint + Pairing Token + Real Loopback Live Self-Test
+            // 6. Active MCP Endpoint + Inline Custom Address & HTTPS Link Editor + Live Self-Test
+            var isEditingEndpoint by remember { mutableStateOf(false) }
+            var endpointDraft by remember(mcpState.activeCustomAddressInput) {
+                mutableStateOf(mcpState.activeCustomAddressInput)
+            }
+            val endpointValidationError = remember(endpointDraft) {
+                McpServerRuntimeState.validateAddressInput(endpointDraft)
+            }
+            val liveFormattedPreview = remember(endpointDraft, mcpState.localLanIp, mcpState.port) {
+                McpServerRuntimeState.buildEffectiveConnectorUrl(
+                    customAddressOrUrl = endpointDraft,
+                    localLanIp = mcpState.localLanIp,
+                    port = mcpState.port
+                )
+            }
+
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = OrionSecondaryBackground,
@@ -591,7 +666,8 @@ fun OrionMinimalLauncherScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Hub,
@@ -600,16 +676,56 @@ fun OrionMinimalLauncherScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = if (mcpState.publicTunnelUrl.isNotBlank()) "HTTPS Tunnel Endpoint" else "Local MCP Endpoint",
+                                text = "MCP Server Link",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = OrionTextPrimary
                             )
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (mcpState.isPublicHttpsTunnel) {
+                                    OrionStatusVerified.copy(alpha = 0.16f)
+                                } else {
+                                    OrionStatusWarning.copy(alpha = 0.16f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (mcpState.isPublicHttpsTunnel) {
+                                        OrionStatusVerified.copy(alpha = 0.5f)
+                                    } else {
+                                        OrionStatusWarning.copy(alpha = 0.45f)
+                                    }
+                                )
+                            ) {
+                                Text(
+                                    text = if (mcpState.isPublicHttpsTunnel) "HTTPS Tunnel" else "Custom / Local",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (mcpState.isPublicHttpsTunnel) OrionStatusVerified else OrionStatusWarning,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                         TextButton(
-                            onClick = onOpenSettingsSheet,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            onClick = {
+                                if (!isEditingEndpoint) {
+                                    endpointDraft = mcpState.activeCustomAddressInput
+                                }
+                                isEditingEndpoint = !isEditingEndpoint
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("toggle_inline_mcp_link_editor")
                         ) {
-                            Text("Set HTTPS Tunnel", style = MaterialTheme.typography.labelSmall, color = OrionPrimaryCyan)
+                            Icon(
+                                imageVector = if (isEditingEndpoint) Icons.Default.Close else Icons.Default.Edit,
+                                contentDescription = if (isEditingEndpoint) "Close Link Editor" else "Edit Link",
+                                tint = OrionPrimaryCyan,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isEditingEndpoint) "Cancel" else "Edit Link",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OrionPrimaryCyan
+                            )
                         }
                     }
 
@@ -627,7 +743,8 @@ fun OrionMinimalLauncherScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = OrionStatusVerified,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("active_mcp_endpoint_url")
                             )
                             Text(
                                 text = "Bearer Token: $maskedToken",
@@ -636,6 +753,94 @@ fun OrionMinimalLauncherScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (!mcpState.isPublicHttpsTunnel) {
+                                Text(
+                                    text = "Listening locally on :${mcpState.port}/mcp • Paste a public https:// tunnel URL for cloud ChatGPT/Claude/Gemini",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = OrionTextMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = isEditingEndpoint) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = endpointDraft,
+                                onValueChange = { endpointDraft = it },
+                                label = { Text("Address Name or HTTPS Tunnel URL") },
+                                placeholder = { Text("orion.open or https://your-device.trycloudflare.com") },
+                                singleLine = true,
+                                isError = endpointValidationError != null,
+                                supportingText = {
+                                    Text(
+                                        text = endpointValidationError
+                                            ?: "Preview: $liveFormattedPreview",
+                                        color = if (endpointValidationError != null) {
+                                            OrionStatusError
+                                        } else {
+                                            OrionPrimaryCyan
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = OrionPrimaryCyan,
+                                    unfocusedBorderColor = OrionGlassBorder,
+                                    focusedTextColor = OrionTextPrimary,
+                                    unfocusedTextColor = OrionTextPrimary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("inline_mcp_address_input")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        endpointDraft = ""
+                                        viewModel.resetMcpLinkToLocalIp()
+                                        isEditingEndpoint = false
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, OrionGlassBorder),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("reset_mcp_lan_button")
+                                ) {
+                                    Text("Use Local IP", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Button(
+                                    onClick = {
+                                        val err = viewModel.updateMcpAddressAndLink(endpointDraft)
+                                        if (err == null) {
+                                            isEditingEndpoint = false
+                                        }
+                                    },
+                                    enabled = endpointValidationError == null,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = OrionElectricBlue,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1.2f)
+                                        .height(48.dp)
+                                        .testTag("save_inline_mcp_link_button")
+                                ) {
+                                    Text("Update Link", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
 

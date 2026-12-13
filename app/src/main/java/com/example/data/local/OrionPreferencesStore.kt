@@ -53,6 +53,7 @@ data class OrionUserPreferences(
     val preserveOriginalWeightsLock: Boolean = true,
     // Embedded Android MCP Server Configuration (Zero AI API Key Required)
     val mcpServerPort: Int = 8765,
+    val mcpAddressName: String = "orion.open",
     val mcpPublicTunnelUrl: String = "",
     val mcpRequireApprovalForSensitive: Boolean = false,
     val mcpScopeMode: String = "ENTIRE_SCREEN", // "ENTIRE_SCREEN" or "SELECTED_APP"
@@ -87,6 +88,7 @@ class OrionPreferencesStore(private val context: Context) {
         val MAX_RETRY_LIMIT = intPreferencesKey("max_retry_limit")
         val PRESERVE_WEIGHTS_LOCK = booleanPreferencesKey("preserve_weights_lock")
         val MCP_SERVER_PORT = intPreferencesKey("mcp_server_port")
+        val MCP_ADDRESS_NAME = stringPreferencesKey("mcp_address_name")
         val MCP_PUBLIC_TUNNEL_URL = stringPreferencesKey("mcp_public_tunnel_url")
         val MCP_REQUIRE_APPROVAL_SENSITIVE = booleanPreferencesKey("mcp_require_approval_sensitive")
         val MCP_SCOPE_MODE = stringPreferencesKey("mcp_scope_mode")
@@ -125,6 +127,7 @@ class OrionPreferencesStore(private val context: Context) {
             maxRetryLimit = (prefs[Keys.MAX_RETRY_LIMIT] ?: 3).coerceIn(1, 6),
             preserveOriginalWeightsLock = prefs[Keys.PRESERVE_WEIGHTS_LOCK] ?: true,
             mcpServerPort = (prefs[Keys.MCP_SERVER_PORT] ?: 8765).coerceIn(1024, 65535),
+            mcpAddressName = prefs[Keys.MCP_ADDRESS_NAME] ?: "orion.open",
             mcpPublicTunnelUrl = prefs[Keys.MCP_PUBLIC_TUNNEL_URL] ?: "",
             mcpRequireApprovalForSensitive = prefs[Keys.MCP_REQUIRE_APPROVAL_SENSITIVE] ?: false,
             mcpScopeMode = prefs[Keys.MCP_SCOPE_MODE] ?: "ENTIRE_SCREEN",
@@ -240,12 +243,26 @@ class OrionPreferencesStore(private val context: Context) {
     suspend fun setMcpServerConfiguration(
         port: Int,
         publicTunnelUrl: String,
-        requireApprovalForSensitive: Boolean
+        requireApprovalForSensitive: Boolean,
+        addressName: String? = null
     ) {
         context.orionDataStore.edit { prefs ->
             prefs[Keys.MCP_SERVER_PORT] = port.coerceIn(1024, 65535)
+            if (addressName != null) {
+                prefs[Keys.MCP_ADDRESS_NAME] = addressName.trim()
+            }
             prefs[Keys.MCP_PUBLIC_TUNNEL_URL] = publicTunnelUrl.trim()
             prefs[Keys.MCP_REQUIRE_APPROVAL_SENSITIVE] = requireApprovalForSensitive
+        }
+    }
+
+    suspend fun setMcpAddressAndLink(
+        addressName: String,
+        publicTunnelUrl: String
+    ) {
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.MCP_ADDRESS_NAME] = addressName.trim()
+            prefs[Keys.MCP_PUBLIC_TUNNEL_URL] = publicTunnelUrl.trim()
         }
     }
 

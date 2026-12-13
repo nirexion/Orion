@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.orion.mcp.AndroidMcpToolExecutor
+import com.example.orion.mcp.McpServerRuntimeState
 import com.example.orion.mcp.McpToolHandler
 import com.example.orion.mcp.McpToolResult
 import com.example.orion.mcp.OrionMcpHttpServer
@@ -129,21 +130,27 @@ class OrionMcpServerTest {
     }
 
     @Test
-    fun fullLiveMcpHandshakeListsAllElevenToolsAndExecutesToolCalls() = runBlocking {
-        // 1. Live loopback self-test helper verifies initialize + all 11 tools
+    fun fullLiveMcpHandshakeListsAllTwelveToolsAndExecutesToolCalls() = runBlocking {
+        // 1. Live loopback self-test helper verifies initialize + all 12 tools
         val selfTest = OrionMcpHttpServer.runLocalHandshakeSelfTest(port, token)
         assertTrue(selfTest.isSuccess)
-        assertTrue(selfTest.getOrThrow().contains("11 Android tools verified"))
+        assertTrue(selfTest.getOrThrow().contains("12 Android tools verified"))
 
-        // 2. Execute live tools/call as ChatGPT Connector
+        // 2. Verify display-name resolution for Instagram -> com.instagram.android
+        assertEquals(
+            "com.instagram.android",
+            AndroidMcpToolExecutor.resolveAppPackageName("Instagram", emptyList())
+        )
+
+        // 3. Execute live tools/call as ChatGPT Connector (open_app Instagram)
         val callBody = """
             {
               "jsonrpc": "2.0",
               "id": 9,
               "method": "tools/call",
               "params": {
-                "name": "tap_element",
-                "arguments": { "target_text": "Connect" }
+                "name": "open_app",
+                "arguments": { "app": "Instagram" }
               }
             }
         """.trimIndent()
@@ -157,10 +164,10 @@ class OrionMcpServerTest {
         http.newCall(callReq).execute().use { resp ->
             assertEquals(200, resp.code)
             val body = resp.body?.string().orEmpty()
-            assertTrue(body.contains("Executed tap_element for ChatGPT Connector"))
+            assertTrue(body.contains("Executed open_app for ChatGPT Connector"))
         }
         assertEquals(1, recordedCalls.size)
-        assertEquals("tap_element", recordedCalls.first().first)
+        assertEquals("open_app", recordedCalls.first().first)
     }
 
     @Test
@@ -222,5 +229,40 @@ class OrionMcpServerTest {
         assertNotNull(violation)
         assertTrue(violation!!.contains("SCOPE_BLOCKED"))
         assertFalse(violation.isBlank())
+    }
+
+    @Test
+    fun customAddressAndHttpsTunnelFormattingWorksSafely() {
+        // Bare custom address name like "Orion.open" -> "http://orion.open/mcp"
+        assertEquals(
+            "http://orion.open/mcp",
+            McpServerRuntimeState.buildEffectiveConnectorUrl("Orion.open", "192.168.1.25", 8765)
+        )
+        // Explicit http://Orion.open/mcp preserved cleanly
+        assertEquals(
+            "http://orion.open/mcp",
+            McpServerRuntimeState.buildEffectiveConnectorUrl("http://Orion.open/mcp", "192.168.1.25", 8765)
+        )
+        // Public Cloudflare tunnel URL automatically appends /mcp and preserves HTTPS
+        assertEquals(
+            "https://my-phone.trycloudflare.com/mcp",
+            McpServerRuntimeState.buildEffectiveConnectorUrl("https://my-phone.trycloudflare.com", "192.168.1.25", 8765)
+        )
+        // Bare known tunnel domain upgrades to https://.../mcp
+        assertEquals(
+            "https://my-phone.trycloudflare.com/mcp",
+            McpServerRuntimeState.buildEffectiveConnectorUrl("my-phone.trycloudflare.com", "192.168.1.25", 8765)
+        )
+        // Empty resets to local LAN IPv4 endpoint
+        assertEquals(
+            "http://192.168.1.25:8765/mcp",
+            McpServerRuntimeState.buildEffectiveConnectorUrl("", "192.168.1.25", 8765)
+        )
+        // Unsafe scheme is rejected cleanly by validator and falls back to LAN IP
+        assertNotNull(McpServerRuntimeState.validateAddressInput("javascript:alert(1)"))
+        assertEquals(
+            "http://192.168.1.25:8765/mcp",
+            McpServerRuntimeState.buildEffectiveConnectorUrl("javascript:alert(1)", "192.168.1.25", 8765)
+        )
     }
 }

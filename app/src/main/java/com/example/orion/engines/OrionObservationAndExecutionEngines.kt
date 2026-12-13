@@ -233,14 +233,34 @@ class OrionActionEngine(private val context: Context) {
             }
 
             ComputerUseActionType.LAUNCH_APP -> {
-                val pkg = step.urlOrPackage.trim()
-                val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)
+                val query = step.urlOrPackage.trim()
+                val pm = context.packageManager
+                var resolvedPkg = query
+                var launchIntent = pm.getLaunchIntentForPackage(resolvedPkg)
+                if (launchIntent == null && query.isNotBlank()) {
+                    val launcherQuery = Intent(Intent.ACTION_MAIN, null).apply {
+                        addCategory(Intent.CATEGORY_LAUNCHER)
+                    }
+                    val matched = runCatching {
+                        pm.queryIntentActivities(launcherQuery, 0).firstOrNull { info ->
+                            val pkg = info.activityInfo?.packageName.orEmpty()
+                            val label = info.loadLabel(pm)?.toString().orEmpty()
+                            label.equals(query, ignoreCase = true) ||
+                                pkg.equals(query, ignoreCase = true) ||
+                                label.contains(query, ignoreCase = true)
+                        }?.activityInfo?.packageName
+                    }.getOrNull()
+                    if (!matched.isNullOrBlank()) {
+                        resolvedPkg = matched
+                        launchIntent = pm.getLaunchIntentForPackage(resolvedPkg)
+                    }
+                }
                 if (launchIntent == null) {
                     ActionExecutionResult(
                         executed = false,
                         methodUsed = "PACKAGE_MANAGER_LAUNCH",
-                        outcomeSummary = "App '$pkg' is not installed on this Android device.",
-                        errorDetail = "Package $pkg not found in PackageManager.",
+                        outcomeSummary = "App '$query' is not installed on this Android device.",
+                        errorDetail = "Package $resolvedPkg not found in PackageManager.",
                         durationMs = System.currentTimeMillis() - start
                     )
                 } else {
@@ -249,7 +269,7 @@ class OrionActionEngine(private val context: Context) {
                     ActionExecutionResult(
                         executed = true,
                         methodUsed = "PACKAGE_MANAGER_LAUNCH",
-                        outcomeSummary = "Launched installed app '$pkg'.",
+                        outcomeSummary = "Launched installed app '$resolvedPkg'.",
                         durationMs = System.currentTimeMillis() - start
                     )
                 }

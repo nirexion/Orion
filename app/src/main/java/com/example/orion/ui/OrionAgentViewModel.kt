@@ -33,6 +33,8 @@ import com.example.orion.mcp.OrionMcpServerService
 import com.example.orion.mcp.OrionMcpStateBus
 import com.example.orion.orchestrator.OrionTaskOrchestrator
 import com.example.orion.spike.SpikeWorkspaceSnapshot
+import com.example.orion.update.InAppUpdateUiState
+import com.example.orion.update.OrionInAppUpdateBus
 import com.example.overlay.OrionOverlayBus
 import com.example.overlay.OrionOverlayService
 import com.example.overlay.OverlayBridgeState
@@ -160,6 +162,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     val accessibilitySnapshot: StateFlow<AccessibilityRuntimeSnapshot> = OrionAccessibilityStateBus.snapshot
     val visionState: StateFlow<VisionPerceptionState> = OrionVisionStateHolder.state
     val overlayState: StateFlow<OverlayBridgeState> = OrionOverlayBus.state
+    val inAppUpdateState: StateFlow<InAppUpdateUiState> = OrionInAppUpdateBus.state
 
     val persistedMissions: StateFlow<List<AgentTaskEntity>> = dao.observeAgentTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -222,6 +225,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                 OrionMcpStateBus.update {
                     it.copy(
                         port = if (it.isRunning) it.port else prefs.mcpServerPort,
+                        addressName = prefs.mcpAddressName,
                         localLanIp = OrionMcpHttpServer.resolveLocalWifiIpv4(),
                         publicTunnelUrl = prefs.mcpPublicTunnelUrl,
                         scopeMode = prefs.mcpScopeMode,
@@ -396,7 +400,8 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             _isRunningSelfTest.value = true
             val port = mcpState.value.port
             val token = _mcpPairingToken.value
-            val result = OrionMcpHttpServer.runLocalHandshakeSelfTest(port, token)
+            val addressName = mcpState.value.displayHostLabel
+            val result = OrionMcpHttpServer.runLocalHandshakeSelfTest(port, token, addressName)
             _isRunningSelfTest.value = false
             result.onSuccess { summary ->
                 _selfTestResult.value = summary
@@ -410,13 +415,15 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun buildConnectorConfigJson(target: AiConnectorTarget): String {
-        val url = mcpState.value.effectiveConnectorUrl
+        val state = mcpState.value
+        val url = state.effectiveConnectorUrl
+        val serverKey = state.sanitizedAddressName
         val token = _mcpPairingToken.value
         return when (target) {
             AiConnectorTarget.GEMINI -> """
                 {
                   "mcpServers": {
-                    "orion-android": {
+                    "$serverKey": {
                       "httpUrl": "$url",
                       "headers": {
                         "Authorization": "Bearer $token"
@@ -428,7 +435,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             AiConnectorTarget.CLAUDE -> """
                 {
                   "mcpServers": {
-                    "orion-android": {
+                    "$serverKey": {
                       "type": "http",
                       "url": "$url",
                       "headers": {
@@ -439,11 +446,42 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                 }
             """.trimIndent()
             AiConnectorTarget.CHATGPT -> """
-                Connector Name: ORION Android
+                Connector Name: ${state.displayHostLabel}
                 MCP Server URL: $url
                 Authentication: Bearer Token
                 Header: Authorization: Bearer $token
             """.trimIndent()
+        }
+    }
+
+    fun updateMcpAddressAndLink(customAddressOrUrl: String): String? {
+        val trimmed = customAddressOrUrl.trim()
+        val validationError = McpServerRuntimeState.validateAddressInput(trimmed)
+        if (validationError != null) {
+            _toastBanner.value = validationError
+            return validationError
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val formatted = McpServerRuntimeState.buildEffectiveConnectorUrl(
+                customAddressOrUrl = trimmed,
+                localLanIp = mcpState.value.localLanIp,
+                port = mcpState.value.port
+            )
+            val isPublicHttps = formatted.startsWith("https://", ignoreCase = true)
+            prefsStore.setMcpAddressAndLink(
+                addressName = if (trimmed.isEmpty()) "" else McpServerRuntimeState.extractDisplayHost(formatted),
+                publicTunnelUrl = if (isPublicHttps) formatted else trimmed
+            )
+            _toastBanner.value = "Updated MCP link -> $formatted"
+        }
+        return null
+    }
+
+    fun resetMcpLinkToLocalIp() {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefsStore.setMcpAddressAndLink(addressName = "", publicTunnelUrl = "")
+            val lan = "http://${mcpState.value.localLanIp}:${mcpState.value.port}/mcp"
+            _toastBanner.value = "Reset MCP link -> $lan"
         }
     }
 
@@ -454,12 +492,24 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         observationMode: ObservationCaptureMode,
         retentionPolicy: ScreenshotRetentionPolicy
     ) {
+        val trimmed = publicTunnelUrl.trim()
+        val validationError = McpServerRuntimeState.validateAddressInput(trimmed)
+        if (validationError != null) {
+            _toastBanner.value = validationError
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val port = portInput.trim().toIntOrNull()?.coerceIn(1024, 65535) ?: 8765
             val oldPort = userPreferences.value.mcpServerPort
+            val formatted = McpServerRuntimeState.buildEffectiveConnectorUrl(
+                customAddressOrUrl = trimmed,
+                localLanIp = mcpState.value.localLanIp,
+                port = port
+            )
             prefsStore.setMcpServerConfiguration(
                 port = port,
-                publicTunnelUrl = publicTunnelUrl.trim(),
+                addressName = if (trimmed.isEmpty()) "" else McpServerRuntimeState.extractDisplayHost(formatted),
+                publicTunnelUrl = trimmed,
                 requireApprovalForSensitive = requireApprovalForSensitive
             )
             prefsStore.setObservationPolicies(observationMode, retentionPolicy)
@@ -467,7 +517,25 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                 OrionMcpServerService.stopServer(appContext)
                 OrionMcpServerService.startServer(appContext)
             }
-            _toastBanner.value = "MCP Server settings saved (port $port)."
+            _toastBanner.value = "Saved MCP link -> $formatted (port $port)"
+        }
+    }
+
+    fun checkForAppUpdates() {
+        val trigger = OrionInAppUpdateBus.onManualCheckRequested
+        if (trigger != null) {
+            trigger.invoke()
+        } else {
+            _toastBanner.value = "Reopen ORION from the launcher to check Google Play for updates."
+        }
+    }
+
+    fun launchImmediateAppUpdateNow() {
+        val trigger = OrionInAppUpdateBus.onLaunchImmediateUpdateRequested
+        if (trigger != null) {
+            trigger.invoke()
+        } else {
+            checkForAppUpdates()
         }
     }
 

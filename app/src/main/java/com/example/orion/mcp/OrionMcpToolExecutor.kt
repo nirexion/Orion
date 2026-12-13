@@ -63,25 +63,30 @@ class AndroidMcpToolExecutor(
         }
         return try {
             when (toolName) {
-                "observe_screen" -> handleObserveScreen(arguments, clientName)
+                "get_screen", "observe_screen" -> handleObserveScreen(arguments, clientName)
                 "colab_inspect_state" -> handleColabInspect(clientName)
                 "get_device_status" -> handleDeviceStatus(clientName)
                 "list_installed_apps" -> handleListInstalledApps(arguments, clientName)
-                "tap_element" -> handleValidatedStep(
-                    clientName = clientName,
-                    toolName = toolName,
-                    step = PlannedMissionStep(
-                        stepOrder = 1,
-                        title = "Tap ${(arguments["target_text"] as? String).orEmpty().ifBlank { "element" }}",
-                        rationale = "MCP tap_element from $clientName",
-                        actionType = ComputerUseActionType.CLICK_NODE,
-                        targetLabel = (arguments["target_text"] as? String).orEmpty().trim(),
-                        targetResourceId = (arguments["resource_id"] as? String).orEmpty().trim(),
-                        fallbackX = (arguments["x"] as? Number)?.toFloat(),
-                        fallbackY = (arguments["y"] as? Number)?.toFloat(),
-                        expectedPostCondition = (arguments["expected_change"] as? String).orEmpty().trim()
+                "tap", "tap_element" -> {
+                    val label = listOf("target_text", "text", "label")
+                        .firstNotNullOfOrNull { (arguments[it] as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                        .orEmpty()
+                    handleValidatedStep(
+                        clientName = clientName,
+                        toolName = toolName,
+                        step = PlannedMissionStep(
+                            stepOrder = 1,
+                            title = "Tap ${label.ifBlank { "element" }}",
+                            rationale = "MCP $toolName from $clientName",
+                            actionType = ComputerUseActionType.CLICK_NODE,
+                            targetLabel = label,
+                            targetResourceId = (arguments["resource_id"] as? String).orEmpty().trim(),
+                            fallbackX = (arguments["x"] as? Number)?.toFloat(),
+                            fallbackY = (arguments["y"] as? Number)?.toFloat(),
+                            expectedPostCondition = (arguments["expected_change"] as? String).orEmpty().trim()
+                        )
                     )
-                )
+                }
                 "long_press_element" -> handleValidatedStep(
                     clientName = clientName,
                     toolName = toolName,
@@ -98,7 +103,8 @@ class AndroidMcpToolExecutor(
                 )
                 "type_text" -> {
                     val text = (arguments["text"] as? String).orEmpty()
-                    val field = (arguments["target_field"] as? String).orEmpty().trim()
+                    val field = ((arguments["target_field"] as? String)
+                        ?: (arguments["field"] as? String)).orEmpty().trim()
                     val usePaste = (arguments["use_clipboard_paste"] as? Boolean) == true || text.contains('\n')
                     if (text.isBlank()) {
                         errorResult(clientName, toolName, "Parameter 'text' cannot be empty.")
@@ -121,7 +127,7 @@ class AndroidMcpToolExecutor(
                         )
                     }
                 }
-                "swipe_or_scroll" -> {
+                "swipe", "swipe_or_scroll" -> {
                     val direction = (arguments["direction"] as? String).orEmpty().lowercase().trim()
                     val actionType = when (direction) {
                         "up" -> ComputerUseActionType.SCROLL_UP
@@ -133,15 +139,32 @@ class AndroidMcpToolExecutor(
                         toolName = toolName,
                         step = PlannedMissionStep(
                             stepOrder = 1,
-                            title = "Scroll/Swipe $direction",
-                            rationale = "MCP swipe_or_scroll from $clientName",
+                            title = "Scroll/Swipe ${direction.ifBlank { "down" }}",
+                            rationale = "MCP $toolName from $clientName",
                             actionType = actionType,
-                            targetLabel = direction
+                            targetLabel = direction.ifBlank { "down" }
                         )
                     )
                 }
                 "open_url" -> handleOpenUrl(arguments, clientName)
                 "open_app" -> handleOpenApp(arguments, clientName)
+                "press_back" -> {
+                    val service = OrionAccessibilityStateBus.getActiveService()
+                    val ok = service?.executeGlobalNavigation(
+                        AccessibilityService.GLOBAL_ACTION_BACK,
+                        "Back"
+                    )?.success == true
+                    val resultText = if (ok) {
+                        "Triggered Android Back navigation."
+                    } else {
+                        "Accessibility service not active — enable ORION Accessibility first."
+                    }
+                    recordAudit(clientName, toolName, if (ok) "VERIFIED" else "ERROR", resultText)
+                    McpToolResult(
+                        content = listOf(mapOf("type" to "text", "text" to resultText)),
+                        isError = !ok
+                    )
+                }
                 "navigate_device" -> {
                     val nav = (arguments["action"] as? String).orEmpty().lowercase().trim()
                     val service = OrionAccessibilityStateBus.getActiveService()
@@ -382,20 +405,25 @@ class AndroidMcpToolExecutor(
         arguments: Map<String, Any?>,
         clientName: String
     ): McpToolResult {
-        val target = (arguments["app"] as? String).orEmpty().trim()
-        if (target.isBlank()) {
-            return errorResult(clientName, "open_app", "Missing 'app' parameter.")
+        val rawTarget = listOf("package_name", "app", "app_name", "name")
+            .firstNotNullOfOrNull { (arguments[it] as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .orEmpty()
+        if (rawTarget.isBlank()) {
+            return errorResult(clientName, "open_app", "Missing 'app' or 'package_name' parameter.")
         }
+        val installed = queryLaunchableApps(context)
+        val resolvedPackage = resolveAppPackageName(rawTarget, installed)
         val mcpState = OrionMcpStateBus.state.value
         if (mcpState.isAppScoped) {
-            val matchesPinned = target.equals(mcpState.targetAppPackage, ignoreCase = true) ||
-                target.equals(mcpState.targetAppLabel, ignoreCase = true) ||
-                mcpState.targetAppLabel.contains(target, ignoreCase = true)
+            val matchesPinned = resolvedPackage.equals(mcpState.targetAppPackage, ignoreCase = true) ||
+                rawTarget.equals(mcpState.targetAppPackage, ignoreCase = true) ||
+                rawTarget.equals(mcpState.targetAppLabel, ignoreCase = true) ||
+                mcpState.targetAppLabel.contains(rawTarget, ignoreCase = true)
             if (!matchesPinned) {
                 return errorResult(
                     clientName,
                     "open_app",
-                    "SCOPE_BLOCKED: User pinned ORION to '${mcpState.targetAppLabel}' (${mcpState.targetAppPackage}). Switch to Entire Screen in ORION to open '$target'."
+                    "SCOPE_BLOCKED: User pinned ORION to '${mcpState.targetAppLabel}' (${mcpState.targetAppPackage}). Switch to Entire Screen in ORION to open '$rawTarget'."
                 )
             }
         }
@@ -404,11 +432,11 @@ class AndroidMcpToolExecutor(
             toolName = "open_app",
             step = PlannedMissionStep(
                 stepOrder = 1,
-                title = "Open $target",
+                title = "Open $rawTarget",
                 rationale = "MCP open_app from $clientName",
                 actionType = ComputerUseActionType.LAUNCH_APP,
-                targetLabel = target,
-                urlOrPackage = target,
+                targetLabel = rawTarget,
+                urlOrPackage = resolvedPackage,
                 riskLevel = ActionRiskLevel.SAFE_AUTO
             )
         )
@@ -572,6 +600,55 @@ class AndroidMcpToolExecutor(
             if (activePackage.equals(pinnedPackage, ignoreCase = true)) return null
             val display = pinnedLabel.ifBlank { pinnedPackage }
             return "SCOPE_BLOCKED: ORION is pinned to '$display' ($pinnedPackage), but foreground app is '$activePackage'. Call open_app('$pinnedPackage') first or switch ORION to Entire Screen."
+        }
+
+        private val KNOWN_APP_PACKAGES = mapOf(
+            "instagram" to "com.instagram.android",
+            "chrome" to "com.android.chrome",
+            "google chrome" to "com.android.chrome",
+            "whatsapp" to "com.whatsapp",
+            "youtube" to "com.google.android.youtube",
+            "gmail" to "com.google.android.gm",
+            "drive" to "com.google.android.apps.docs",
+            "google drive" to "com.google.android.apps.docs",
+            "github" to "com.github.android",
+            "settings" to "com.android.settings",
+            "termux" to "com.termux",
+            "telegram" to "org.telegram.messenger",
+            "x" to "com.twitter.android",
+            "twitter" to "com.twitter.android",
+            "chatgpt" to "com.openai.chatgpt",
+            "claude" to "com.anthropic.claude",
+            "gemini" to "com.google.android.apps.bard"
+        )
+
+        /**
+         * Resolves a human app name (e.g., "Instagram") or package name to the exact Android package.
+         */
+        fun resolveAppPackageName(
+            query: String,
+            installedApps: List<InstalledLaunchableApp>
+        ): String {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return trimmed
+            // 1. Exact package match among installed apps
+            installedApps.firstOrNull { it.packageName.equals(trimmed, ignoreCase = true) }?.let {
+                return it.packageName
+            }
+            // 2. Exact display-name match among installed apps
+            installedApps.firstOrNull { it.label.equals(trimmed, ignoreCase = true) }?.let {
+                return it.packageName
+            }
+            // 3. Partial label or package match among installed apps
+            installedApps.firstOrNull {
+                it.label.contains(trimmed, ignoreCase = true) ||
+                    it.packageName.contains(trimmed, ignoreCase = true)
+            }?.let {
+                return it.packageName
+            }
+            // 4. Known popular Android package fallback (e.g., Instagram -> com.instagram.android)
+            KNOWN_APP_PACKAGES[trimmed.lowercase()]?.let { return it }
+            return trimmed
         }
 
         fun queryLaunchableApps(context: Context): List<InstalledLaunchableApp> {

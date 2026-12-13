@@ -30,9 +30,11 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -65,6 +67,7 @@ import com.example.orion.bridge.ObservationCaptureMode
 import com.example.orion.bridge.ScreenshotRetentionPolicy
 import com.example.orion.ui.AiConnectorTarget
 import com.example.orion.ui.OrionAgentViewModel
+import com.example.orion.update.InAppUpdateStatus
 import com.example.ui.theme.OrionElectricBlue
 import com.example.ui.theme.OrionElevatedSurface
 import com.example.ui.theme.OrionGlassBorder
@@ -398,9 +401,12 @@ fun McpServerSettingsBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
+    val inAppUpdate by viewModel.inAppUpdateState.collectAsStateWithLifecycle()
 
     var portDraft by remember(prefs.mcpServerPort) { mutableStateOf(prefs.mcpServerPort.toString()) }
-    var tunnelUrlDraft by remember(prefs.mcpPublicTunnelUrl) { mutableStateOf(prefs.mcpPublicTunnelUrl) }
+    var tunnelUrlDraft by remember(prefs.mcpPublicTunnelUrl, prefs.mcpAddressName) {
+        mutableStateOf(prefs.mcpPublicTunnelUrl.ifBlank { prefs.mcpAddressName })
+    }
     var requireApproval by remember(prefs.mcpRequireApprovalForSensitive) {
         mutableStateOf(prefs.mcpRequireApprovalForSensitive)
     }
@@ -440,8 +446,8 @@ fun McpServerSettingsBottomSheet(
             OutlinedTextField(
                 value = tunnelUrlDraft,
                 onValueChange = { tunnelUrlDraft = it },
-                label = { Text("Public HTTPS Tunnel URL (for Cloud ChatGPT/Claude/Gemini)") },
-                placeholder = { Text("https://your-device.trycloudflare.com") },
+                label = { Text("MCP Address Name or Public HTTPS Tunnel URL") },
+                placeholder = { Text("orion.open or https://your-device.trycloudflare.com") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -578,6 +584,107 @@ fun McpServerSettingsBottomSheet(
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Rotate Encrypted Device Pairing Token")
+            }
+
+            HorizontalDivider(color = OrionGlassBorder)
+
+            // Google Play Immediate In-App Updates Card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = OrionElevatedSurface,
+                border = BorderStroke(1.dp, OrionGlassBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_in_app_update_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = "Google Play In-App Updates",
+                                tint = OrionPrimaryCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "App Version & In-App Updates",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OrionTextPrimary
+                            )
+                        }
+                        Text(
+                            text = "v${inAppUpdate.installedVersionName} (${inAppUpdate.installedVersionCode})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OrionPrimaryCyan
+                        )
+                    }
+
+                    Text(
+                        text = inAppUpdate.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (inAppUpdate.status) {
+                            InAppUpdateStatus.UP_TO_DATE -> OrionStatusVerified
+                            InAppUpdateStatus.UPDATE_AVAILABLE,
+                            InAppUpdateStatus.USER_DEFERRED,
+                            InAppUpdateStatus.UPDATE_IN_PROGRESS -> OrionPrimaryCyan
+                            InAppUpdateStatus.ERROR -> OrionStatusError
+                            else -> OrionTextSecondary
+                        }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.checkForAppUpdates() },
+                            enabled = inAppUpdate.status != InAppUpdateStatus.CHECKING,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, OrionGlassBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("check_app_updates_button")
+                        ) {
+                            if (inAppUpdate.status == InAppUpdateStatus.CHECKING) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = OrionPrimaryCyan
+                                )
+                            } else {
+                                Text("Check for Updates", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        if (inAppUpdate.canStartImmediateUpdate) {
+                            Button(
+                                onClick = { viewModel.launchImmediateAppUpdateNow() },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = OrionElectricBlue,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_install_update_now_button")
+                            ) {
+                                Text("Update Now", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
