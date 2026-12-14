@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Orion"
+rootProject.name = "Orion bridge"
 
 include(":app")

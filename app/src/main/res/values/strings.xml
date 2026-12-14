@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Orion</string>
+    <string name="app_name">Orion bridge</string>
     <string name="brand_subtitle">AI-TO-ANDROID-TO-COLAB BRIDGE</string>
     <string name="accessibility_service_description">Allows ORION to observe visible UI elements, detect errors, and execute user-authorized Android automation actions on behalf of your selected AI provider. ORION never reads password fields and always pauses for your approval on authentication, CAPTCHA, Drive mounts, or destructive actions.</string>
     <string name="nav_bridge">Bridge</string>
