@@ -5,9 +5,6 @@ on:
     branches:
       - main
       - master
-    paths:
-      - "orion-cloud-gateway/**"
-      - ".github/workflows/deploy-cloud-gateway.yml"
   workflow_dispatch:
 
 jobs:
@@ -55,13 +52,27 @@ jobs:
             "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/tokens/verify" || true)"
 
           if ! printf '%s%s' "$USER_VERIFY" "$ACCT_VERIFY" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"active"'; then
+            echo "## Cloudflare Deploy Failed — Invalid API Token" >> "$GITHUB_STEP_SUMMARY"
+            echo "Update \`CLOUDFLARE_API_TOKEN\` with a User API Token created from the **Edit Cloudflare Workers** template at https://dash.cloudflare.com/profile/api-tokens." >> "$GITHUB_STEP_SUMMARY"
             echo "::error::CLOUDFLARE_API_TOKEN is invalid or revoked. Create a new User API Token using the 'Edit Cloudflare Workers' template at https://dash.cloudflare.com/profile/api-tokens and update the CLOUDFLARE_API_TOKEN secret in GitHub."
             exit 1
           fi
 
           # 2. Deploy Worker FIRST so the script exists on Cloudflare before setting secrets
-          DEPLOY_OUT="$(npx --yes wrangler deploy 2>&1 | tee /dev/stderr)"
-          LIVE_URL="$(printf '%s\n' "$DEPLOY_OUT" | grep -Eo 'https://[a-zA-Z0-9._-]+workers\.dev' | head -n 1 || true)"
+          set +e
+          DEPLOY_OUT="$(npx --yes wrangler deploy 2>&1)"
+          DEPLOY_EXIT=$?
+          set -e
+          printf '%s\n' "$DEPLOY_OUT"
+
+          if [ "$DEPLOY_EXIT" -ne 0 ]; then
+            echo "## Cloudflare Deploy Failed" >> "$GITHUB_STEP_SUMMARY"
+            echo "Check the step logs for the exact Cloudflare error (for new Cloudflare accounts, ensure you have activated your free \`workers.dev\` subdomain under **Workers & Pages -> Overview**)." >> "$GITHUB_STEP_SUMMARY"
+            exit "$DEPLOY_EXIT"
+          fi
+
+          CLEAN_OUT="$(printf '%s\n' "$DEPLOY_OUT" | sed -E 's/\x1B\[[0-9;]*[mK]//g')"
+          LIVE_URL="$(printf '%s\n' "$CLEAN_OUT" | grep -Eo 'https://[a-zA-Z0-9._-]+\.workers\.dev' | head -n 1 || true)"
 
           # 3. Upload ORION_BRIDGE_SECRET AFTER the Worker has been created/deployed
           if [ -n "$BRIDGE_SECRET_CLEAN" ]; then
@@ -74,5 +85,5 @@ jobs:
             echo "- **Live MCP Server URL:** ${LIVE_URL}/mcp" >> "$GITHUB_STEP_SUMMARY"
             echo "- **OAuth 2.1 Discovery URL:** ${LIVE_URL}/.well-known/oauth-protected-resource" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "- Deployed to Cloudflare Workers successfully. Check your Cloudflare Dashboard for the live URL." >> "$GITHUB_STEP_SUMMARY"
+            echo "- Deployed to Cloudflare Workers successfully. Open Cloudflare Dashboard -> Workers & Pages -> **orion-mcp-gateway** to view your live URL." >> "$GITHUB_STEP_SUMMARY"
           fi
