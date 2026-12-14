@@ -16,6 +16,6 @@ class ExampleRobolectricTest {
     fun `read Orion app_name from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("Orion", appName)
+        assertEquals("Orion bridge", appName)
     }
 }
