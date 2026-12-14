@@ -1,0 +1,61 @@
+name: Deploy ORION Public Website & MCP Gateway
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "orion-cloud-gateway/**"
+      - ".github/workflows/deploy-cloud-gateway.yml"
+  workflow_dispatch:
+
+jobs:
+  verify-and-deploy-gateway:
+    name: Test & Deploy ORION Public MCP Gateway
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Gateway Automated Tests & Syntax Checks
+        run: |
+          node --test orion-cloud-gateway/node/server.test.mjs
+          node --check orion-cloud-gateway/cloudflare/worker.js
+
+      - name: Deploy to Cloudflare Workers (Free Plan SQLite Durable Object)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ORION_BRIDGE_SECRET: ${{ secrets.ORION_BRIDGE_SECRET }}
+        working-directory: orion-cloud-gateway/cloudflare
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "## ORION Cloud Gateway Verified (Awaiting Deploy Target)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Gateway tests passed. To auto-publish your live HTTPS Website & MCP URL:" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Option A (Zero CLI — Render Free Blueprint):** Connect this repo at https://dashboard.render.com/blueprints (uses \`render.yaml\`)." >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Option B (GitHub Actions -> Cloudflare Workers Free):** Add \`CLOUDFLARE_API_TOKEN\`, \`CLOUDFLARE_ACCOUNT_ID\`, and \`ORION_BRIDGE_SECRET\` in GitHub Repo Settings -> Secrets -> Actions, then re-run this workflow." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if [ -n "$ORION_BRIDGE_SECRET" ]; then
+            printf "%s" "$ORION_BRIDGE_SECRET" | npx --yes wrangler secret put ORION_BRIDGE_SECRET
+          fi
+
+          DEPLOY_OUT="$(npx --yes wrangler deploy 2>&1 | tee /dev/stderr)"
+          LIVE_URL="$(printf "%s\n" "$DEPLOY_OUT" | grep -Eo 'https://[a-zA-Z0-9._-]+workers\.dev' | head -n 1 || true)"
+
+          echo "## ORION Public Website & MCP Gateway Deployed" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$LIVE_URL" ]; then
+            echo "- **Live Website URL:** ${LIVE_URL}/" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Live MCP Server URL:** ${LIVE_URL}/mcp" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **OAuth 2.1 Discovery URL:** ${LIVE_URL}/.well-known/oauth-protected-resource" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Deployed to Cloudflare Workers successfully. Check your Cloudflare Dashboard for the live URL." >> "$GITHUB_STEP_SUMMARY"
+          fi

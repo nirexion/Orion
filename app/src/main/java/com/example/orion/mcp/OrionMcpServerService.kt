@@ -31,6 +31,8 @@ class OrionMcpServerService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var httpServer: OrionMcpHttpServer? = null
+    private var publicRelayBridge: OrionPublicRelayBridge? = null
+    private var lastConnectedPublicGatewayBase: String = ""
 
     @Volatile
     private var requireApprovalFlag: Boolean = true
@@ -76,7 +78,7 @@ class OrionMcpServerService : Service() {
             preserveWeightsFlag = prefs.preserveOriginalWeightsLock
             autonomyLevelValue = prefs.autonomyLevel
 
-            // Keep live preferences synced while service runs
+            // Keep live preferences synced while service runs (including Public Cloud Website/MCP Bridge)
             launch {
                 prefsStore.preferencesFlow.collect { latest ->
                     requireApprovalFlag = latest.mcpRequireApprovalForSensitive
@@ -86,12 +88,14 @@ class OrionMcpServerService : Service() {
                         it.copy(
                             addressName = latest.mcpAddressName,
                             publicTunnelUrl = latest.mcpPublicTunnelUrl,
+                            publicBridgeEnabled = latest.mcpPublicBridgeEnabled,
                             scopeMode = latest.mcpScopeMode,
                             targetAppPackage = latest.mcpTargetAppPackage,
                             targetAppLabel = latest.mcpTargetAppLabel,
                             autonomyLevel = latest.autonomyLevel
                         )
                     }
+                    syncPublicRelayBridge(latest.mcpPublicBridgeEnabled, latest.mcpPublicTunnelUrl)
                 }
             }
 
@@ -134,6 +138,32 @@ class OrionMcpServerService : Service() {
 
             result.onSuccess { boundPort ->
                 httpServer = server
+                val bridge = OrionPublicRelayBridge(
+                    httpServer = server,
+                    bridgeSecretProvider = { getPublicBridgeSecret(vault) },
+                    deviceSlugProvider = { OrionMcpStateBus.state.value.sanitizedAddressName },
+                    onStatusChanged = { status, publicBase, detail, forwarded ->
+                        OrionMcpStateBus.update {
+                            it.copy(
+                                publicBridgeStatus = status,
+                                publicBridgeMessage = detail,
+                                publicForwardedCount = forwarded,
+                                lastStatusMessage = if (status == PublicBridgeStatus.LIVE_PUBLIC) detail else it.lastStatusMessage
+                            )
+                        }
+                        if (status == PublicBridgeStatus.LIVE_PUBLIC && publicBase.isNotBlank()) {
+                            updateNotification("Public HTTPS Live • ${McpServerRuntimeState.extractDisplayHost(publicBase)}")
+                        } else if (httpServer?.isRunning() == true) {
+                            updateNotification("MCP Live on :$boundPort • ${OrionMcpStateBus.state.value.scopeDisplayLabel}")
+                        }
+                    }
+                )
+                publicRelayBridge = bridge
+                OrionMcpStateBus.onDisconnectPublicBridgeRequested = {
+                    lastConnectedPublicGatewayBase = ""
+                    publicRelayBridge?.disconnect("Public bridge disconnected by Emergency Stop.")
+                }
+
                 OrionMcpStateBus.update {
                     it.copy(
                         isRunning = true,
@@ -142,12 +172,14 @@ class OrionMcpServerService : Service() {
                         port = boundPort,
                         localLanIp = lanIp,
                         publicTunnelUrl = prefs.mcpPublicTunnelUrl,
+                        publicBridgeEnabled = prefs.mcpPublicBridgeEnabled,
                         scopeMode = prefs.mcpScopeMode,
                         targetAppPackage = prefs.mcpTargetAppPackage,
                         targetAppLabel = prefs.mcpTargetAppLabel,
                         lastStatusMessage = "MCP Server live on http://$lanIp:$boundPort/mcp — ready for ChatGPT, Claude & Gemini."
                     )
                 }
+                syncPublicRelayBridge(prefs.mcpPublicBridgeEnabled, prefs.mcpPublicTunnelUrl)
                 updateNotification("MCP Live on :$boundPort • ${OrionMcpStateBus.state.value.scopeDisplayLabel}")
             }.onFailure { err ->
                 OrionMcpStateBus.update {
@@ -161,7 +193,46 @@ class OrionMcpServerService : Service() {
         }
     }
 
+    private fun syncPublicRelayBridge(enabled: Boolean, rawGatewayUrl: String) {
+        val bridge = publicRelayBridge ?: return
+        val runtime = OrionMcpStateBus.state.value
+        if (!enabled || runtime.emergencyStopped || rawGatewayUrl.isBlank()) {
+            if (lastConnectedPublicGatewayBase.isNotEmpty() || bridge.isConnected()) {
+                lastConnectedPublicGatewayBase = ""
+                bridge.disconnect("Public bridge offline — local MCP server still available.")
+            }
+            return
+        }
+        val normalized = OrionPublicRelayBridge.normalizePublicGatewayBaseUrl(rawGatewayUrl)
+        if (normalized == null) {
+            lastConnectedPublicGatewayBase = ""
+            OrionMcpStateBus.update {
+                it.copy(
+                    publicBridgeStatus = PublicBridgeStatus.ERROR,
+                    publicBridgeMessage = "Public URL must be a valid https:// gateway URL (for example https://orion-mcp.yourname.workers.dev)."
+                )
+            }
+            return
+        }
+        if (normalized == lastConnectedPublicGatewayBase && bridge.isConnected()) {
+            return
+        }
+        lastConnectedPublicGatewayBase = normalized
+        bridge.connect(normalized).onFailure { err ->
+            OrionMcpStateBus.update {
+                it.copy(
+                    publicBridgeStatus = PublicBridgeStatus.ERROR,
+                    publicBridgeMessage = err.localizedMessage ?: "Failed to connect public bridge."
+                )
+            }
+        }
+    }
+
     private fun stopServerAndSelf() {
+        lastConnectedPublicGatewayBase = ""
+        publicRelayBridge?.shutdown()
+        publicRelayBridge = null
+        OrionMcpStateBus.onDisconnectPublicBridgeRequested = null
         httpServer?.stop()
         httpServer = null
         OrionMcpStateBus.update {
@@ -169,6 +240,8 @@ class OrionMcpServerService : Service() {
                 isRunning = false,
                 activeSessionsCount = 0,
                 activeToolName = null,
+                publicBridgeStatus = PublicBridgeStatus.OFFLINE,
+                publicBridgeMessage = "ORION MCP Server stopped.",
                 lastStatusMessage = "ORION MCP Server stopped."
             )
         }
@@ -177,9 +250,19 @@ class OrionMcpServerService : Service() {
     }
 
     override fun onDestroy() {
+        lastConnectedPublicGatewayBase = ""
+        publicRelayBridge?.shutdown()
+        publicRelayBridge = null
+        OrionMcpStateBus.onDisconnectPublicBridgeRequested = null
         httpServer?.stop()
         httpServer = null
-        OrionMcpStateBus.update { it.copy(isRunning = false, activeToolName = null) }
+        OrionMcpStateBus.update {
+            it.copy(
+                isRunning = false,
+                activeToolName = null,
+                publicBridgeStatus = PublicBridgeStatus.OFFLINE
+            )
+        }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -233,6 +316,7 @@ class OrionMcpServerService : Service() {
         const val ACTION_STOP_MCP = "com.nirexion.orion.action.STOP_MCP"
         const val ACTION_EMERGENCY_STOP = "com.nirexion.orion.action.EMERGENCY_STOP_MCP"
         const val VAULT_PAIRING_TOKEN_KEY = "ORION_MCP_BEARER_TOKEN"
+        const val VAULT_PUBLIC_BRIDGE_SECRET_KEY = "ORION_PUBLIC_BRIDGE_SECRET"
 
         fun ensurePairingToken(vault: OrionSecureCredentialVault): String {
             val existing = vault.getApiKey(VAULT_PAIRING_TOKEN_KEY)
@@ -246,6 +330,19 @@ class OrionMcpServerService : Service() {
             val fresh = OrionMcpHttpServer.generateSecureBearerToken()
             vault.saveApiKey(VAULT_PAIRING_TOKEN_KEY, fresh)
             return fresh
+        }
+
+        fun getPublicBridgeSecret(vault: OrionSecureCredentialVault): String {
+            return vault.getApiKey(VAULT_PUBLIC_BRIDGE_SECRET_KEY).orEmpty().trim()
+        }
+
+        fun savePublicBridgeSecret(vault: OrionSecureCredentialVault, secret: String) {
+            val clean = secret.trim()
+            if (clean.isEmpty()) {
+                vault.clearApiKey(VAULT_PUBLIC_BRIDGE_SECRET_KEY)
+            } else {
+                vault.saveApiKey(VAULT_PUBLIC_BRIDGE_SECRET_KEY, clean)
+            }
         }
 
         fun startServer(context: Context) {

@@ -55,6 +55,7 @@ data class OrionUserPreferences(
     val mcpServerPort: Int = 8765,
     val mcpAddressName: String = "orion.open",
     val mcpPublicTunnelUrl: String = "",
+    val mcpPublicBridgeEnabled: Boolean = false,
     val mcpRequireApprovalForSensitive: Boolean = true,
     val mcpScopeMode: String = "ENTIRE_SCREEN", // "ENTIRE_SCREEN" or "SELECTED_APP"
     val mcpTargetAppPackage: String = "",
@@ -97,6 +98,7 @@ class OrionPreferencesStore(private val context: Context) {
         val MCP_SERVER_PORT = intPreferencesKey("mcp_server_port")
         val MCP_ADDRESS_NAME = stringPreferencesKey("mcp_address_name")
         val MCP_PUBLIC_TUNNEL_URL = stringPreferencesKey("mcp_public_tunnel_url")
+        val MCP_PUBLIC_BRIDGE_ENABLED = booleanPreferencesKey("mcp_public_bridge_enabled")
         val MCP_REQUIRE_APPROVAL_SENSITIVE = booleanPreferencesKey("mcp_require_approval_sensitive")
         val MCP_SCOPE_MODE = stringPreferencesKey("mcp_scope_mode")
         val MCP_TARGET_APP_PACKAGE = stringPreferencesKey("mcp_target_app_package")
@@ -142,6 +144,7 @@ class OrionPreferencesStore(private val context: Context) {
             mcpServerPort = (prefs[Keys.MCP_SERVER_PORT] ?: 8765).coerceIn(1024, 65535),
             mcpAddressName = prefs[Keys.MCP_ADDRESS_NAME] ?: "orion.open",
             mcpPublicTunnelUrl = prefs[Keys.MCP_PUBLIC_TUNNEL_URL] ?: "",
+            mcpPublicBridgeEnabled = prefs[Keys.MCP_PUBLIC_BRIDGE_ENABLED] ?: false,
             mcpRequireApprovalForSensitive = prefs[Keys.MCP_REQUIRE_APPROVAL_SENSITIVE] ?: true,
             mcpScopeMode = prefs[Keys.MCP_SCOPE_MODE] ?: "ENTIRE_SCREEN",
             mcpTargetAppPackage = prefs[Keys.MCP_TARGET_APP_PACKAGE] ?: "",
@@ -283,6 +286,12 @@ class OrionPreferencesStore(private val context: Context) {
         context.orionDataStore.edit { prefs ->
             prefs[Keys.MCP_ADDRESS_NAME] = addressName.trim()
             prefs[Keys.MCP_PUBLIC_TUNNEL_URL] = publicTunnelUrl.trim()
+        }
+    }
+
+    suspend fun setMcpPublicBridgeEnabled(enabled: Boolean) {
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.MCP_PUBLIC_BRIDGE_ENABLED] = enabled
         }
     }
 

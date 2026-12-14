@@ -162,8 +162,13 @@ fun AiConnectorSetupBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "ORION Server Endpoints (OAuth 2.1 + MCP)",
+                        text = "ORION Website & MCP Endpoints (OAuth 2.1 + MCP)",
                         style = MaterialTheme.typography.labelLarge,
+                        color = OrionPrimaryCyan
+                    )
+                    Text(
+                        text = "Website: ${mcpState.effectiveWebsiteUrl}",
+                        style = MaterialTheme.typography.labelSmall,
                         color = OrionPrimaryCyan
                     )
                     Text(
@@ -192,13 +197,13 @@ fun AiConnectorSetupBottomSheet(
                             Text("Copy MCP URL", style = MaterialTheme.typography.labelSmall)
                         }
                         OutlinedButton(
-                            onClick = { copyText("OAuth Discovery URL", mcpState.oauthProtectedResourceUrl) },
+                            onClick = { viewModel.openLiveWebsiteInBrowser() },
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, OrionGlassBorder)
+                            border = BorderStroke(1.dp, OrionPrimaryCyan.copy(alpha = 0.5f))
                         ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Copy OAuth URL", style = MaterialTheme.typography.labelSmall)
+                            Text("Open Website", style = MaterialTheme.typography.labelSmall, color = OrionPrimaryCyan)
                         }
                     }
                 }

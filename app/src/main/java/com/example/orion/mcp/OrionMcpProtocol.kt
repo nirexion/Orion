@@ -45,6 +45,10 @@ data class McpServerRuntimeState(
     val addressName: String = "orion.open",
     val localLanIp: String = "127.0.0.1",
     val publicTunnelUrl: String = "",
+    val publicBridgeEnabled: Boolean = false,
+    val publicBridgeStatus: PublicBridgeStatus = PublicBridgeStatus.OFFLINE,
+    val publicBridgeMessage: String = "Configure a public HTTPS Gateway URL to expose ORION as a live internet website & MCP server.",
+    val publicForwardedCount: Long = 0L,
     val activeSessionsCount: Int = 0,
     val oauthActiveTokensCount: Int = 0,
     val oauthActiveClients: List<OrionMcpOAuthEngine.OAuthClientSnapshot> = emptyList(),
@@ -77,6 +81,8 @@ data class McpServerRuntimeState(
         )
     val effectiveOriginUrl: String
         get() = effectiveConnectorUrl.removeSuffix("/mcp").trimEnd('/')
+    val effectiveWebsiteUrl: String
+        get() = "$effectiveOriginUrl/"
     val oauthProtectedResourceUrl: String
         get() = "$effectiveOriginUrl/.well-known/oauth-protected-resource"
     val oauthAuthorizationServerUrl: String
@@ -85,11 +91,19 @@ data class McpServerRuntimeState(
         get() = "$effectiveOriginUrl/oauth/authorize"
     val isPublicHttpsTunnel: Boolean
         get() = effectiveConnectorUrl.startsWith("https://", ignoreCase = true)
+    val isPublicBridgeLive: Boolean
+        get() = publicBridgeStatus == PublicBridgeStatus.LIVE_PUBLIC
     val displayHostLabel: String
         get() = extractDisplayHost(effectiveConnectorUrl).ifBlank { "$localLanIp:$port" }
 
     companion object {
         private val PUBLIC_TUNNEL_SUFFIXES = listOf(
+            ".workers.dev",
+            ".run.app",
+            ".onrender.com",
+            ".fly.dev",
+            ".railway.app",
+            ".vercel.app",
             ".trycloudflare.com",
             ".ngrok-free.app",
             ".ngrok.io",
@@ -204,6 +218,9 @@ object OrionMcpStateBus {
     @Volatile
     var onRevokeAllOAuthTokensRequested: (() -> Unit)? = null
 
+    @Volatile
+    var onDisconnectPublicBridgeRequested: (() -> Unit)? = null
+
     fun update(transform: (McpServerRuntimeState) -> McpServerRuntimeState) {
         _state.value = transform(_state.value)
     }
@@ -264,6 +281,7 @@ object OrionMcpStateBus {
         pendingDeferred?.complete(false)
         pendingDeferred = null
         onRevokeAllOAuthTokensRequested?.invoke()
+        onDisconnectPublicBridgeRequested?.invoke()
         _state.value = _state.value.copy(
             emergencyStopped = true,
             isPaused = true,
@@ -271,7 +289,9 @@ object OrionMcpStateBus {
             pendingApproval = null,
             oauthActiveTokensCount = 0,
             oauthActiveClients = emptyList(),
-            lastStatusMessage = "Emergency Stop active — all incoming AI connector calls rejected & OAuth tokens revoked."
+            publicBridgeStatus = PublicBridgeStatus.OFFLINE,
+            publicBridgeMessage = "Public bridge disconnected by Emergency Stop.",
+            lastStatusMessage = "Emergency Stop active — all incoming AI connector calls rejected, OAuth tokens revoked & public bridge closed."
         )
     }
 

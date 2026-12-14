@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -89,6 +90,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.orion.mcp.McpServerRuntimeState
+import com.example.orion.mcp.OrionPublicRelayBridge
+import com.example.orion.mcp.PublicBridgeStatus
 import com.example.orion.ui.AiConnectorTarget
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.ui.components.OrionEnergyOrb
@@ -127,6 +130,7 @@ fun OrionMinimalLauncherScreen(
     val inAppUpdateState by viewModel.inAppUpdateState.collectAsStateWithLifecycle()
     val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
     val selfTestResult by viewModel.selfTestResult.collectAsStateWithLifecycle()
+    val hasBridgeSecret by viewModel.hasPublicBridgeSecret.collectAsStateWithLifecycle()
 
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
 
@@ -635,13 +639,17 @@ fun OrionMinimalLauncherScreen(
                 }
             }
 
-            // 6. Active MCP Endpoint + Inline Custom Address & HTTPS Link Editor + Live Self-Test
+            // 6. Active Public Website & MCP Endpoint + Cloud Bridge Connector + Live Self-Test
             var isEditingEndpoint by remember { mutableStateOf(false) }
             var endpointDraft by remember(mcpState.activeCustomAddressInput) {
                 mutableStateOf(mcpState.activeCustomAddressInput)
             }
+            var bridgeSecretDraft by remember { mutableStateOf("") }
             val endpointValidationError = remember(endpointDraft) {
                 McpServerRuntimeState.validateAddressInput(endpointDraft)
+            }
+            val normalizedPublicPreview = remember(endpointDraft) {
+                OrionPublicRelayBridge.normalizePublicGatewayBaseUrl(endpointDraft)
             }
             val liveFormattedPreview = remember(endpointDraft, mcpState.localLanIp, mcpState.port) {
                 McpServerRuntimeState.buildEffectiveConnectorUrl(
@@ -649,6 +657,21 @@ fun OrionMinimalLauncherScreen(
                     localLanIp = mcpState.localLanIp,
                     port = mcpState.port
                 )
+            }
+
+            val bridgeBadgeText = when {
+                mcpState.isPublicBridgeLive -> "PUBLIC HTTPS LIVE"
+                mcpState.publicBridgeStatus == PublicBridgeStatus.CONNECTING -> "CONNECTING…"
+                mcpState.publicBridgeStatus == PublicBridgeStatus.ERROR -> "BRIDGE RETRYING"
+                mcpState.isPublicHttpsTunnel -> "PUBLIC HTTPS"
+                else -> "LOCAL ONLY"
+            }
+            val bridgeBadgeColor = when {
+                mcpState.isPublicBridgeLive -> OrionStatusVerified
+                mcpState.publicBridgeStatus == PublicBridgeStatus.CONNECTING -> OrionPrimaryCyan
+                mcpState.publicBridgeStatus == PublicBridgeStatus.ERROR -> OrionStatusError
+                mcpState.isPublicHttpsTunnel -> OrionStatusVerified
+                else -> OrionStatusWarning
             }
 
             Surface(
@@ -678,30 +701,19 @@ fun OrionMinimalLauncherScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "MCP Server Link",
+                                text = "Website & MCP Server",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = OrionTextPrimary
                             )
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (mcpState.isPublicHttpsTunnel) {
-                                    OrionStatusVerified.copy(alpha = 0.16f)
-                                } else {
-                                    OrionStatusWarning.copy(alpha = 0.16f)
-                                },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (mcpState.isPublicHttpsTunnel) {
-                                        OrionStatusVerified.copy(alpha = 0.5f)
-                                    } else {
-                                        OrionStatusWarning.copy(alpha = 0.45f)
-                                    }
-                                )
+                                color = bridgeBadgeColor.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, bridgeBadgeColor.copy(alpha = 0.5f))
                             ) {
                                 Text(
-                                    text = if (mcpState.isPublicHttpsTunnel) "HTTPS Tunnel" else "Custom / Local",
+                                    text = bridgeBadgeText,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (mcpState.isPublicHttpsTunnel) OrionStatusVerified else OrionStatusWarning,
+                                    color = bridgeBadgeColor,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
                             }
@@ -718,13 +730,13 @@ fun OrionMinimalLauncherScreen(
                         ) {
                             Icon(
                                 imageVector = if (isEditingEndpoint) Icons.Default.Close else Icons.Default.Edit,
-                                contentDescription = if (isEditingEndpoint) "Close Link Editor" else "Edit Link",
+                                contentDescription = if (isEditingEndpoint) "Close Public URL Editor" else "Configure Public URL",
                                 tint = OrionPrimaryCyan,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = if (isEditingEndpoint) "Cancel" else "Edit Link",
+                                text = if (isEditingEndpoint) "Cancel" else "Public URL",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = OrionPrimaryCyan
                             )
@@ -741,7 +753,15 @@ fun OrionMinimalLauncherScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = mcpState.effectiveConnectorUrl,
+                                text = "Website: ${mcpState.effectiveWebsiteUrl}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = OrionPrimaryCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("active_mcp_website_url")
+                            )
+                            Text(
+                                text = "MCP: ${mcpState.effectiveConnectorUrl}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = OrionStatusVerified,
                                 maxLines = 1,
@@ -756,10 +776,13 @@ fun OrionMinimalLauncherScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "ORION Endpoints: /mcp • /.well-known/oauth-protected-resource • :${mcpState.port}" +
-                                    if (mcpState.oauthActiveTokensCount > 0) " • ${mcpState.oauthActiveTokensCount} OAuth active" else "",
+                                text = if (mcpState.publicBridgeEnabled) {
+                                    mcpState.publicBridgeMessage
+                                } else {
+                                    "Tap 'Public URL' to connect your non-local HTTPS Website & MCP Cloud Gateway (Cloudflare Workers / Cloud Run)."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = OrionTextMuted,
+                                color = if (mcpState.isPublicBridgeLive) OrionStatusVerified else OrionTextMuted,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -774,20 +797,20 @@ fun OrionMinimalLauncherScreen(
                             OutlinedTextField(
                                 value = endpointDraft,
                                 onValueChange = { endpointDraft = it },
-                                label = { Text("Address Name or HTTPS Tunnel URL") },
-                                placeholder = { Text("orion.open or https://your-device.trycloudflare.com") },
+                                label = { Text("Public HTTPS Website & Gateway URL") },
+                                placeholder = { Text("https://orion-mcp.yourname.workers.dev or https://orion.open") },
                                 singleLine = true,
                                 isError = endpointValidationError != null,
                                 supportingText = {
                                     Text(
                                         text = endpointValidationError
-                                            ?: "Preview: $liveFormattedPreview",
+                                            ?: "Website: ${liveFormattedPreview.removeSuffix("/mcp")}/ • MCP: $liveFormattedPreview",
                                         color = if (endpointValidationError != null) {
                                             OrionStatusError
                                         } else {
                                             OrionPrimaryCyan
                                         },
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
@@ -802,6 +825,29 @@ fun OrionMinimalLauncherScreen(
                                     .fillMaxWidth()
                                     .testTag("inline_mcp_address_input")
                             )
+                            OutlinedTextField(
+                                value = bridgeSecretDraft,
+                                onValueChange = { bridgeSecretDraft = it },
+                                label = {
+                                    Text(
+                                        if (hasBridgeSecret) "ORION Bridge Secret (saved in Keystore — enter to replace)"
+                                        else "ORION Bridge Secret (matches ORION_BRIDGE_SECRET on gateway)"
+                                    )
+                                },
+                                placeholder = { Text("Optional if gateway allows open registration") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = OrionPrimaryCyan,
+                                    unfocusedBorderColor = OrionGlassBorder,
+                                    focusedTextColor = OrionTextPrimary,
+                                    unfocusedTextColor = OrionTextPrimary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("inline_bridge_secret_input")
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -809,6 +855,7 @@ fun OrionMinimalLauncherScreen(
                                 OutlinedButton(
                                     onClick = {
                                         endpointDraft = ""
+                                        bridgeSecretDraft = ""
                                         viewModel.resetMcpLinkToLocalIp()
                                         isEditingEndpoint = false
                                     },
@@ -819,12 +866,20 @@ fun OrionMinimalLauncherScreen(
                                         .height(48.dp)
                                         .testTag("reset_mcp_lan_button")
                                 ) {
-                                    Text("Use Local IP", style = MaterialTheme.typography.labelSmall)
+                                    Text("Local Only", style = MaterialTheme.typography.labelSmall)
                                 }
                                 Button(
                                     onClick = {
-                                        val err = viewModel.updateMcpAddressAndLink(endpointDraft)
+                                        val err = if (normalizedPublicPreview != null) {
+                                            viewModel.connectPublicWebsiteAndMcp(
+                                                gatewayUrlInput = endpointDraft,
+                                                bridgeSecretInput = bridgeSecretDraft.ifBlank { null }
+                                            )
+                                        } else {
+                                            viewModel.updateMcpAddressAndLink(endpointDraft)
+                                        }
                                         if (err == null) {
+                                            bridgeSecretDraft = ""
                                             isEditingEndpoint = false
                                         }
                                     },
@@ -835,11 +890,14 @@ fun OrionMinimalLauncherScreen(
                                         contentColor = Color.White
                                     ),
                                     modifier = Modifier
-                                        .weight(1.2f)
+                                        .weight(1.35f)
                                         .height(48.dp)
                                         .testTag("save_inline_mcp_link_button")
                                 ) {
-                                    Text("Update Link", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = if (normalizedPublicPreview != null) "Connect Public URL" else "Save Address",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
                                 }
                             }
                         }
@@ -850,33 +908,35 @@ fun OrionMinimalLauncherScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
+                            onClick = { viewModel.openLiveWebsiteInBrowser() },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, OrionPrimaryCyan.copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("open_live_website_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Website", style = MaterialTheme.typography.labelSmall, color = OrionPrimaryCyan)
+                        }
+                        OutlinedButton(
                             onClick = { copyToClipboard("MCP URL", mcpState.effectiveConnectorUrl) },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, OrionGlassBorder),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .height(48.dp)
                                 .testTag("copy_mcp_url_button")
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(5.dp))
-                            Text("Copy URL", style = MaterialTheme.typography.labelSmall)
-                        }
-                        OutlinedButton(
-                            onClick = { copyToClipboard("MCP Bearer Token", pairingToken) },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, OrionGlassBorder),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("copy_mcp_token_button")
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("Copy Token", style = MaterialTheme.typography.labelSmall)
+                            Text("MCP URL", style = MaterialTheme.typography.labelSmall)
                         }
                         Button(
-                            onClick = { viewModel.runLiveMcpSelfTest() },
+                            onClick = { viewModel.runLiveMcpSelfTest(usePublicUrlWhenLive = mcpState.isPublicBridgeLive) },
                             enabled = !isRunningSelfTest,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -886,6 +946,7 @@ fun OrionMinimalLauncherScreen(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .height(48.dp)
                                 .testTag("test_mcp_live_button")
                         ) {
                             if (isRunningSelfTest) {
@@ -897,7 +958,41 @@ fun OrionMinimalLauncherScreen(
                             } else {
                                 Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Test Live", style = MaterialTheme.typography.labelSmall)
+                                Text(if (mcpState.isPublicBridgeLive) "Test Public" else "Test Live", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { copyToClipboard("MCP Bearer Token", pairingToken) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, OrionGlassBorder),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("copy_mcp_token_button")
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Copy Token", style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (mcpState.publicBridgeEnabled) {
+                            OutlinedButton(
+                                onClick = { viewModel.disconnectPublicWebsiteAndMcp() },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, OrionStatusWarning.copy(alpha = 0.6f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("disconnect_public_bridge_button")
+                            ) {
+                                Text("Disconnect Public", style = MaterialTheme.typography.labelSmall, color = OrionStatusWarning)
                             }
                         }
                     }

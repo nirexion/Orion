@@ -373,9 +373,9 @@ class OrionChatGptMcpProtocolTest {
         assertTrue(searchRes.responseJson.contains("structuredContent"))
         assertTrue(searchRes.responseJson.contains("orion://device/status"))
 
-        // 5. Full 5-check ChatGPT Conformance Suite passes 5/5
+        // 5. Full 6-check Website + ChatGPT Conformance Suite passes 6/6
         val checks = OrionMcpHttpServer.runChatGptConformanceSuite(port, pairingToken)
-        assertEquals(5, checks.size)
+        assertEquals(6, checks.size)
         checks.forEach { check ->
             assertTrue("Check ${check.label} failed: ${check.detail}", check.passed)
         }

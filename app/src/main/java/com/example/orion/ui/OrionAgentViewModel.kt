@@ -38,6 +38,7 @@ import com.example.orion.mcp.McpServerRuntimeState
 import com.example.orion.mcp.OrionMcpHttpServer
 import com.example.orion.mcp.OrionMcpServerService
 import com.example.orion.mcp.OrionMcpStateBus
+import com.example.orion.mcp.OrionPublicRelayBridge
 import com.example.orion.orchestrator.OrionTaskOrchestrator
 import com.example.orion.reasoning.AiProviderConfig
 import com.example.orion.spike.HttpSpikeAdapter
@@ -150,6 +151,11 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _mcpPairingToken = MutableStateFlow(OrionMcpServerService.ensurePairingToken(credentialVault))
     val mcpPairingToken: StateFlow<String> = _mcpPairingToken.asStateFlow()
+
+    private val _hasPublicBridgeSecret = MutableStateFlow(
+        OrionMcpServerService.getPublicBridgeSecret(credentialVault).isNotBlank()
+    )
+    val hasPublicBridgeSecret: StateFlow<Boolean> = _hasPublicBridgeSecret.asStateFlow()
 
     private val _installedApps = MutableStateFlow<List<InstalledLaunchableApp>>(emptyList())
     val installedApps: StateFlow<List<InstalledLaunchableApp>> = _installedApps.asStateFlow()
@@ -496,7 +502,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun runLiveMcpSelfTest() {
+    fun runLiveMcpSelfTest(usePublicUrlWhenLive: Boolean = false) {
         if (!mcpState.value.isRunning) {
             _toastBanner.value = "Start the MCP Server first, then run the live conformance check."
             return
@@ -505,12 +511,21 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             _isRunningSelfTest.value = true
             val port = mcpState.value.port
             val token = _mcpPairingToken.value
-            val addressName = mcpState.value.displayHostLabel
-            val checks = OrionMcpHttpServer.runChatGptConformanceSuite(port, token)
+            val publicOverride = if (usePublicUrlWhenLive && mcpState.value.isPublicHttpsTunnel) {
+                mcpState.value.effectiveOriginUrl
+            } else {
+                null
+            }
+            val targetLabel = publicOverride ?: "${mcpState.value.displayHostLabel} (:$port)"
+            val checks = OrionMcpHttpServer.runChatGptConformanceSuite(
+                port = port,
+                bearerToken = token,
+                baseUrlOverride = publicOverride
+            )
             _conformanceChecks.value = checks
             val passedCount = checks.count { it.passed }
             val summary = if (passedCount == checks.size) {
-                "All $passedCount/${checks.size} ChatGPT MCP & OAuth 2.1 checks passed on $addressName (:$port)"
+                "All $passedCount/${checks.size} Website, OAuth 2.1 & ChatGPT MCP checks passed on $targetLabel"
             } else {
                 val failed = checks.firstOrNull { !it.passed }
                 "Conformance $passedCount/${checks.size}: ${failed?.label} (${failed?.detail})"
@@ -518,6 +533,59 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             _isRunningSelfTest.value = false
             _selfTestResult.value = summary
             _toastBanner.value = summary
+        }
+    }
+
+    fun connectPublicWebsiteAndMcp(gatewayUrlInput: String, bridgeSecretInput: String? = null): String? {
+        val normalized = OrionPublicRelayBridge.normalizePublicGatewayBaseUrl(gatewayUrlInput)
+        if (normalized == null) {
+            val err = "Enter a valid public https:// gateway URL (for example https://orion-mcp.yourname.workers.dev or https://orion.open)."
+            _toastBanner.value = err
+            return err
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (bridgeSecretInput != null && bridgeSecretInput.isNotBlank()) {
+                OrionMcpServerService.savePublicBridgeSecret(credentialVault, bridgeSecretInput)
+                _hasPublicBridgeSecret.value = true
+            }
+            val hostLabel = McpServerRuntimeState.extractDisplayHost(normalized)
+            prefsStore.setMcpAddressAndLink(
+                addressName = hostLabel,
+                publicTunnelUrl = normalized
+            )
+            prefsStore.setMcpPublicBridgeEnabled(true)
+            OrionMcpStateBus.clearEmergencyStop()
+            OrionMcpServerService.startServer(appContext)
+            _toastBanner.value = "Connecting public HTTPS website & MCP server -> $normalized/"
+        }
+        return null
+    }
+
+    fun disconnectPublicWebsiteAndMcp() {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefsStore.setMcpPublicBridgeEnabled(false)
+            _toastBanner.value = "Disconnected public HTTPS cloud bridge."
+        }
+    }
+
+    fun clearPublicBridgeSecret() {
+        OrionMcpServerService.savePublicBridgeSecret(credentialVault, "")
+        _hasPublicBridgeSecret.value = false
+        _toastBanner.value = "Cleared saved Public Bridge Secret."
+    }
+
+    fun openLiveWebsiteInBrowser() {
+        val url = mcpState.value.effectiveWebsiteUrl
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            _toastBanner.value = "No valid website URL configured yet."
+            return
+        }
+        runCatching {
+            appContext.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure {
+            _toastBanner.value = "Could not open $url in a browser."
         }
     }
 
@@ -578,6 +646,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             """.trimIndent()
             AiConnectorTarget.CHATGPT -> """
                 Connector Name: ${state.displayHostLabel}
+                Live Website Portal: ${state.effectiveWebsiteUrl}
                 MCP Server URL: $url
                 OAuth 2.1 Discovery: ${state.oauthProtectedResourceUrl}
                 OAuth Auth Server: ${state.oauthAuthorizationServerUrl}
@@ -603,15 +672,19 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             val isPublicHttps = formatted.startsWith("https://", ignoreCase = true)
             prefsStore.setMcpAddressAndLink(
                 addressName = if (trimmed.isEmpty()) "" else McpServerRuntimeState.extractDisplayHost(formatted),
-                publicTunnelUrl = if (isPublicHttps) formatted else trimmed
+                publicTunnelUrl = if (isPublicHttps) formatted.removeSuffix("/mcp") else trimmed
             )
-            _toastBanner.value = "Updated MCP link -> $formatted"
+            if (isPublicHttps) {
+                prefsStore.setMcpPublicBridgeEnabled(true)
+            }
+            _toastBanner.value = "Updated Website & MCP link -> $formatted"
         }
         return null
     }
 
     fun resetMcpLinkToLocalIp() {
         viewModelScope.launch(Dispatchers.IO) {
+            prefsStore.setMcpPublicBridgeEnabled(false)
             prefsStore.setMcpAddressAndLink(addressName = "", publicTunnelUrl = "")
             val lan = "http://${mcpState.value.localLanIp}:${mcpState.value.port}/mcp"
             _toastBanner.value = "Reset MCP link -> $lan"

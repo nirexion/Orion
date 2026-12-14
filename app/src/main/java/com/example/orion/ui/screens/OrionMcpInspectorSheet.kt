@@ -190,10 +190,13 @@ fun OrionMcpInspectorBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "ORION Server Endpoints",
+                        text = "ORION Website & Server Endpoints",
                         style = MaterialTheme.typography.labelLarge,
                         color = OrionPrimaryCyan
                     )
+                    EndpointCopyRow("Website Portal", mcpState.effectiveWebsiteUrl) {
+                        copyText("ORION Website URL", mcpState.effectiveWebsiteUrl)
+                    }
                     EndpointCopyRow("MCP Endpoint", mcpState.effectiveConnectorUrl) {
                         copyText("ORION MCP URL", mcpState.effectiveConnectorUrl)
                     }
@@ -202,6 +205,16 @@ fun OrionMcpInspectorBottomSheet(
                     }
                     EndpointCopyRow("OAuth Auth Server", mcpState.oauthAuthorizationServerUrl) {
                         copyText("OAuth AS URL", mcpState.oauthAuthorizationServerUrl)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.openLiveWebsiteInBrowser() },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, OrionPrimaryCyan.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("inspector_open_website_button")
+                    ) {
+                        Text("Open Live Website Portal in Browser", color = OrionPrimaryCyan, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -235,7 +248,7 @@ fun OrionMcpInspectorBottomSheet(
             when (selectedTab) {
                 0 -> {
                     Button(
-                        onClick = { viewModel.runLiveMcpSelfTest() },
+                        onClick = { viewModel.runLiveMcpSelfTest(usePublicUrlWhenLive = mcpState.isPublicBridgeLive) },
                         enabled = !isRunningSelfTest,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -254,11 +267,14 @@ fun OrionMcpInspectorBottomSheet(
                                 color = Color.White
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Running ChatGPT MCP Conformance…")
+                            Text("Running Website + ChatGPT MCP Check…")
                         } else {
                             Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Run Full ChatGPT MCP + OAuth 2.1 Check")
+                            Text(
+                                if (mcpState.isPublicBridgeLive) "Verify Public Website + OAuth 2.1 + MCP"
+                                else "Run Full Website + ChatGPT MCP Check"
+                            )
                         }
                     }
 
