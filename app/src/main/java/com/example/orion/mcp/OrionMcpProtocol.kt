@@ -17,6 +17,18 @@ data class McpToolCallRecord(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+data class McpWireLogEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val httpMethod: String,
+    val path: String,
+    val clientName: String,
+    val authMode: String, // "OAuth 2.1", "Bearer", "Public", "Rejected"
+    val statusCode: Int,
+    val latencyMs: Long,
+    val summary: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 data class McpPendingApproval(
     val callId: String,
     val clientName: String,
@@ -34,6 +46,8 @@ data class McpServerRuntimeState(
     val localLanIp: String = "127.0.0.1",
     val publicTunnelUrl: String = "",
     val activeSessionsCount: Int = 0,
+    val oauthActiveTokensCount: Int = 0,
+    val oauthActiveClients: List<OrionMcpOAuthEngine.OAuthClientSnapshot> = emptyList(),
     val lastConnectedClient: String = "Awaiting ChatGPT, Claude, or Gemini connector",
     val totalToolCalls: Int = 0,
     val activeToolName: String? = null,
@@ -41,9 +55,10 @@ data class McpServerRuntimeState(
     val targetAppPackage: String = "",
     val targetAppLabel: String = "",
     val autonomyLevel: Int = 2,
-    val lastStatusMessage: String = "Start the MCP Server to connect SPIKE, ChatGPT, Claude, or Gemini to Android.",
+    val lastStatusMessage: String = "Start the MCP Server to connect ChatGPT, SPIKE, Claude, or Gemini to Android.",
     val pendingApproval: McpPendingApproval? = null,
-    val recentCalls: List<McpToolCallRecord> = emptyList()
+    val recentCalls: List<McpToolCallRecord> = emptyList(),
+    val recentWireLogs: List<McpWireLogEntry> = emptyList()
 ) {
     val sanitizedAddressName: String
         get() = sanitizeAddressName(addressName)
@@ -60,6 +75,14 @@ data class McpServerRuntimeState(
             localLanIp = localLanIp,
             port = port
         )
+    val effectiveOriginUrl: String
+        get() = effectiveConnectorUrl.removeSuffix("/mcp").trimEnd('/')
+    val oauthProtectedResourceUrl: String
+        get() = "$effectiveOriginUrl/.well-known/oauth-protected-resource"
+    val oauthAuthorizationServerUrl: String
+        get() = "$effectiveOriginUrl/.well-known/oauth-authorization-server"
+    val oauthAuthorizeUrl: String
+        get() = "$effectiveOriginUrl/oauth/authorize"
     val isPublicHttpsTunnel: Boolean
         get() = effectiveConnectorUrl.startsWith("https://", ignoreCase = true)
     val displayHostLabel: String
@@ -91,8 +114,7 @@ data class McpServerRuntimeState(
 
         /**
          * Validates a user-entered custom MCP address name (e.g., "orion.open", "http://Orion.open/mcp")
-         * or public HTTPS tunnel URL (e.g., "https://abc.trycloudflare.com").
-         * Returns null when valid, or an explanatory error message when invalid.
+         * or HTTPS URL. Returns null when valid, or an explanatory error message when invalid.
          */
         fun validateAddressInput(raw: String): String? {
             val trimmed = raw.trim()
@@ -112,7 +134,7 @@ data class McpServerRuntimeState(
                 return null
             }
             if (trimmed.contains("..") || trimmed.startsWith(".") || trimmed.endsWith(".")) {
-                return "Enter a valid address name (for example orion.open or your tunnel domain)."
+                return "Enter a valid address name (for example orion.open)."
             }
             val authority = trimmed.substringBefore('/')
             if (authority.contains(':')) {
@@ -169,8 +191,8 @@ data class McpServerRuntimeState(
 }
 
 /**
- * Shared live telemetry & human-in-the-loop approval bus between the embedded MCP Server,
- * Foreground Service, Floating Control Overlay HUD, and Launcher UI.
+ * Shared live telemetry, wire log, OAuth session status, and human-in-the-loop approval bus
+ * between the embedded MCP Server, Foreground Service, Floating Control Overlay HUD, and UI.
  */
 object OrionMcpStateBus {
     private val _state = MutableStateFlow(McpServerRuntimeState())
@@ -178,6 +200,9 @@ object OrionMcpStateBus {
 
     @Volatile
     private var pendingDeferred: CompletableDeferred<Boolean>? = null
+
+    @Volatile
+    var onRevokeAllOAuthTokensRequested: (() -> Unit)? = null
 
     fun update(transform: (McpServerRuntimeState) -> McpServerRuntimeState) {
         _state.value = transform(_state.value)
@@ -188,6 +213,25 @@ object OrionMcpStateBus {
             totalToolCalls = _state.value.totalToolCalls + 1,
             recentCalls = (listOf(record) + _state.value.recentCalls).take(30),
             lastStatusMessage = "${record.clientName} -> ${record.toolName}: ${record.summary}"
+        )
+    }
+
+    fun recordWireLog(entry: McpWireLogEntry) {
+        _state.value = _state.value.copy(
+            recentWireLogs = (listOf(entry) + _state.value.recentWireLogs).take(40)
+        )
+    }
+
+    fun clearWireLogs() {
+        _state.value = _state.value.copy(recentWireLogs = emptyList())
+    }
+
+    fun revokeAllOAuthSessions() {
+        onRevokeAllOAuthTokensRequested?.invoke()
+        _state.value = _state.value.copy(
+            oauthActiveTokensCount = 0,
+            oauthActiveClients = emptyList(),
+            lastStatusMessage = "Revoked all active OAuth 2.1 MCP client tokens."
         )
     }
 
@@ -219,12 +263,15 @@ object OrionMcpStateBus {
     fun triggerEmergencyStop() {
         pendingDeferred?.complete(false)
         pendingDeferred = null
+        onRevokeAllOAuthTokensRequested?.invoke()
         _state.value = _state.value.copy(
             emergencyStopped = true,
             isPaused = true,
             activeToolName = null,
             pendingApproval = null,
-            lastStatusMessage = "Emergency Stop active — all incoming AI connector tool calls rejected."
+            oauthActiveTokensCount = 0,
+            oauthActiveClients = emptyList(),
+            lastStatusMessage = "Emergency Stop active — all incoming AI connector calls rejected & OAuth tokens revoked."
         )
     }
 
@@ -232,14 +279,15 @@ object OrionMcpStateBus {
         _state.value = _state.value.copy(
             emergencyStopped = false,
             isPaused = false,
-            lastStatusMessage = "MCP Server ready for ChatGPT, Claude, and Gemini tool calls."
+            lastStatusMessage = "MCP Server ready for ChatGPT, Claude, Gemini, and SPIKE tool calls."
         )
     }
 }
 
 data class McpToolResult(
     val content: List<Map<String, Any>>,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val structuredContent: Map<String, Any>? = null
 )
 
 interface McpToolHandler {
@@ -254,8 +302,9 @@ interface McpToolHandler {
 
 /**
  * Pure Kotlin + Moshi Model Context Protocol (MCP) JSON-RPC 2.0 Processor.
- * Compatible with ChatGPT Custom MCP Connectors, Claude Remote MCP Integrations,
- * and Gemini MCP Clients (Protocol Versions 2025-03-26 & 2024-11-05).
+ * Fully compatible with OpenAI ChatGPT Custom Connectors (OAuth 2.1 + search/fetch + prompts),
+ * Claude Remote MCP, Gemini MCP Clients, and SPIKE
+ * across MCP Protocol Versions 2025-06-18, 2025-03-26, and 2024-11-05.
  */
 class OrionMcpProtocolEngine(
     private val toolHandler: McpToolHandler
@@ -263,23 +312,93 @@ class OrionMcpProtocolEngine(
     private val moshi: Moshi = Moshi.Builder().build()
     private val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
     private val mapAdapter = moshi.adapter<Map<String, Any?>>(mapType)
+    private val listOfMapsType = Types.newParameterizedType(List::class.java, mapType)
+    private val listOfMapsAdapter = moshi.adapter<List<Map<String, Any?>>>(listOfMapsType)
 
     data class RpcProcessResult(
         val httpStatus: Int,
         val responseJson: String?, // null for 202 Accepted notifications
-        val negotiatedClientName: String? = null
+        val negotiatedClientName: String? = null,
+        val negotiatedProtocolVersion: String? = null,
+        val methodSummary: String = ""
     )
 
     suspend fun handleJsonRpc(
         rawBody: String,
         sessionClientName: String = "AI Connector"
     ): RpcProcessResult {
-        val request = runCatching { mapAdapter.fromJson(rawBody) }.getOrNull()
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) {
+            return RpcProcessResult(
+                httpStatus = 400,
+                responseJson = jsonRpcError(null, -32700, "Parse error: empty JSON-RPC payload"),
+                methodSummary = "parse_error"
+            )
+        }
+
+        // Support JSON-RPC 2.0 batch arrays ([{...}, {...}]) per MCP Streamable HTTP spec
+        if (trimmed.startsWith("[")) {
+            val batch = runCatching { listOfMapsAdapter.fromJson(trimmed) }.getOrNull()
+                ?: return RpcProcessResult(
+                    httpStatus = 400,
+                    responseJson = jsonRpcError(null, -32700, "Parse error: invalid JSON-RPC batch array"),
+                    methodSummary = "batch_parse_error"
+                )
+            if (batch.isEmpty()) {
+                return RpcProcessResult(
+                    httpStatus = 400,
+                    responseJson = jsonRpcError(null, -32600, "Invalid Request: empty batch array"),
+                    methodSummary = "empty_batch"
+                )
+            }
+            val responses = mutableListOf<Map<String, Any?>>()
+            var negotiatedClient: String? = null
+            var negotiatedVersion: String? = null
+            val methods = mutableListOf<String>()
+
+            for (item in batch) {
+                val itemRes = handleSingleRpcMap(item, negotiatedClient ?: sessionClientName)
+                if (itemRes.negotiatedClientName != null) negotiatedClient = itemRes.negotiatedClientName
+                if (itemRes.negotiatedProtocolVersion != null) negotiatedVersion = itemRes.negotiatedProtocolVersion
+                if (itemRes.methodSummary.isNotBlank()) methods.add(itemRes.methodSummary)
+                val body = itemRes.responseJson
+                if (!body.isNullOrBlank()) {
+                    runCatching { mapAdapter.fromJson(body) }.getOrNull()?.let { responses.add(it) }
+                }
+            }
+            return if (responses.isEmpty()) {
+                RpcProcessResult(
+                    httpStatus = 202,
+                    responseJson = null,
+                    negotiatedClientName = negotiatedClient,
+                    negotiatedProtocolVersion = negotiatedVersion,
+                    methodSummary = "batch(${methods.joinToString(",")})"
+                )
+            } else {
+                RpcProcessResult(
+                    httpStatus = 200,
+                    responseJson = listOfMapsAdapter.toJson(responses),
+                    negotiatedClientName = negotiatedClient,
+                    negotiatedProtocolVersion = negotiatedVersion,
+                    methodSummary = "batch(${methods.joinToString(",")})"
+                )
+            }
+        }
+
+        val request = runCatching { mapAdapter.fromJson(trimmed) }.getOrNull()
             ?: return RpcProcessResult(
                 httpStatus = 400,
-                responseJson = jsonRpcError(null, -32700, "Parse error: invalid JSON-RPC payload")
+                responseJson = jsonRpcError(null, -32700, "Parse error: invalid JSON-RPC payload"),
+                methodSummary = "parse_error"
             )
 
+        return handleSingleRpcMap(request, sessionClientName)
+    }
+
+    private suspend fun handleSingleRpcMap(
+        request: Map<String, Any?>,
+        sessionClientName: String
+    ): RpcProcessResult {
         val id = request["id"]
         val method = (request["method"] as? String).orEmpty().trim()
         @Suppress("UNCHECKED_CAST")
@@ -288,13 +407,14 @@ class OrionMcpProtocolEngine(
         if (method.isEmpty()) {
             return RpcProcessResult(
                 httpStatus = 400,
-                responseJson = jsonRpcError(id, -32600, "Invalid Request: missing method")
+                responseJson = jsonRpcError(id, -32600, "Invalid Request: missing method"),
+                methodSummary = "invalid_request"
             )
         }
 
         // Notifications (no id) return HTTP 202 Accepted per MCP Streamable HTTP spec
-        if (method.startsWith("notifications/") || id == null && method == "notifications/initialized") {
-            return RpcProcessResult(httpStatus = 202, responseJson = null)
+        if (method.startsWith("notifications/") || (id == null && method == "notifications/initialized")) {
+            return RpcProcessResult(httpStatus = 202, responseJson = null, methodSummary = method)
         }
 
         return when (method) {
@@ -302,20 +422,18 @@ class OrionMcpProtocolEngine(
                 @Suppress("UNCHECKED_CAST")
                 val clientInfo = params["clientInfo"] as? Map<String, Any?>
                 val clientTitle = (clientInfo?.get("name") as? String)?.ifBlank { null } ?: sessionClientName
-                val requestedVersion = (params["protocolVersion"] as? String).orEmpty()
-                val protocolVersion = when {
-                    requestedVersion.startsWith("2025-") -> "2025-03-26"
-                    requestedVersion.startsWith("2024-") -> "2024-11-05"
-                    else -> "2025-03-26"
-                }
+                val requestedVersion = (params["protocolVersion"] as? String).orEmpty().trim()
+                val protocolVersion = negotiateProtocolVersion(requestedVersion)
 
                 val result = linkedMapOf<String, Any>(
                     "protocolVersion" to protocolVersion,
-                    "capabilities" to mapOf(
+                    "capabilities" to linkedMapOf(
                         "tools" to mapOf("listChanged" to false),
-                        "resources" to mapOf("subscribe" to false, "listChanged" to false)
+                        "resources" to mapOf("subscribe" to false, "listChanged" to false),
+                        "prompts" to mapOf("listChanged" to false),
+                        "logging" to emptyMap<String, Any>()
                     ),
-                    "serverInfo" to mapOf(
+                    "serverInfo" to linkedMapOf(
                         "name" to SERVER_NAME,
                         "version" to SERVER_VERSION,
                         "title" to "ORION Android Autonomous Device MCP Server"
@@ -325,18 +443,28 @@ class OrionMcpProtocolEngine(
                 RpcProcessResult(
                     httpStatus = 200,
                     responseJson = jsonRpcSuccess(id, result),
-                    negotiatedClientName = clientTitle
+                    negotiatedClientName = clientTitle,
+                    negotiatedProtocolVersion = protocolVersion,
+                    methodSummary = "initialize($protocolVersion)"
                 )
             }
 
             "ping" -> RpcProcessResult(
                 httpStatus = 200,
-                responseJson = jsonRpcSuccess(id, emptyMap<String, Any>())
+                responseJson = jsonRpcSuccess(id, emptyMap<String, Any>()),
+                methodSummary = "ping"
+            )
+
+            "logging/setLevel" -> RpcProcessResult(
+                httpStatus = 200,
+                responseJson = jsonRpcSuccess(id, emptyMap<String, Any>()),
+                methodSummary = "logging/setLevel"
             )
 
             "tools/list" -> RpcProcessResult(
                 httpStatus = 200,
-                responseJson = jsonRpcSuccess(id, mapOf("tools" to buildToolDefinitions()))
+                responseJson = jsonRpcSuccess(id, mapOf("tools" to buildToolDefinitions())),
+                methodSummary = "tools/list"
             )
 
             "tools/call" -> {
@@ -346,7 +474,8 @@ class OrionMcpProtocolEngine(
                 if (toolName.isEmpty()) {
                     return RpcProcessResult(
                         httpStatus = 200,
-                        responseJson = jsonRpcError(id, -32602, "Missing tool name in tools/call")
+                        responseJson = jsonRpcError(id, -32602, "Missing tool name in tools/call"),
+                        methodSummary = "tools/call(missing)"
                     )
                 }
 
@@ -365,7 +494,8 @@ class OrionMcpProtocolEngine(
                                     )
                                 )
                             )
-                        )
+                        ),
+                        methodSummary = "tools/call($toolName:stopped)"
                     )
                 }
                 if (currentState.isPaused) {
@@ -382,26 +512,36 @@ class OrionMcpProtocolEngine(
                                     )
                                 )
                             )
-                        )
+                        ),
+                        methodSummary = "tools/call($toolName:paused)"
                     )
                 }
 
                 val toolResult = toolHandler.executeTool(toolName, arguments, sessionClientName)
+                val responsePayload = linkedMapOf<String, Any>(
+                    "content" to toolResult.content,
+                    "isError" to toolResult.isError
+                )
+                if (toolResult.structuredContent != null) {
+                    responsePayload["structuredContent"] = toolResult.structuredContent
+                }
                 RpcProcessResult(
                     httpStatus = 200,
-                    responseJson = jsonRpcSuccess(
-                        id,
-                        mapOf(
-                            "content" to toolResult.content,
-                            "isError" to toolResult.isError
-                        )
-                    )
+                    responseJson = jsonRpcSuccess(id, responsePayload),
+                    methodSummary = "tools/call($toolName)"
                 )
             }
 
             "resources/list" -> RpcProcessResult(
                 httpStatus = 200,
-                responseJson = jsonRpcSuccess(id, mapOf("resources" to buildResourceDefinitions()))
+                responseJson = jsonRpcSuccess(id, mapOf("resources" to buildResourceDefinitions())),
+                methodSummary = "resources/list"
+            )
+
+            "resources/templates/list" -> RpcProcessResult(
+                httpStatus = 200,
+                responseJson = jsonRpcSuccess(id, mapOf("resourceTemplates" to buildResourceTemplateDefinitions())),
+                methodSummary = "resources/templates/list"
             )
 
             "resources/read" -> {
@@ -409,7 +549,8 @@ class OrionMcpProtocolEngine(
                 if (uri.isEmpty()) {
                     return RpcProcessResult(
                         httpStatus = 200,
-                        responseJson = jsonRpcError(id, -32602, "Missing resource uri")
+                        responseJson = jsonRpcError(id, -32602, "Missing resource uri"),
+                        methodSummary = "resources/read(missing)"
                     )
                 }
                 val (mimeType, textBody) = toolHandler.readResource(uri, sessionClientName)
@@ -426,13 +567,38 @@ class OrionMcpProtocolEngine(
                                 )
                             )
                         )
+                    ),
+                    methodSummary = "resources/read($uri)"
+                )
+            }
+
+            "prompts/list" -> RpcProcessResult(
+                httpStatus = 200,
+                responseJson = jsonRpcSuccess(id, mapOf("prompts" to buildPromptDefinitions())),
+                methodSummary = "prompts/list"
+            )
+
+            "prompts/get" -> {
+                val promptName = (params["name"] as? String).orEmpty().trim()
+                @Suppress("UNCHECKED_CAST")
+                val promptArgs = params["arguments"] as? Map<String, Any?> ?: emptyMap()
+                val rendered = renderPrompt(promptName, promptArgs)
+                    ?: return RpcProcessResult(
+                        httpStatus = 200,
+                        responseJson = jsonRpcError(id, -32602, "Unknown prompt: $promptName"),
+                        methodSummary = "prompts/get(unknown)"
                     )
+                RpcProcessResult(
+                    httpStatus = 200,
+                    responseJson = jsonRpcSuccess(id, rendered),
+                    methodSummary = "prompts/get($promptName)"
                 )
             }
 
             else -> RpcProcessResult(
                 httpStatus = 200,
-                responseJson = jsonRpcError(id, -32601, "Method not found: $method")
+                responseJson = jsonRpcError(id, -32601, "Method not found: $method"),
+                methodSummary = "unknown($method)"
             )
         }
     }
@@ -457,11 +623,27 @@ class OrionMcpProtocolEngine(
 
     companion object {
         const val SERVER_NAME = "orion-android-mcp"
-        const val SERVER_VERSION = "2.0.0"
+        const val SERVER_VERSION = "2.1.0"
+        const val LATEST_PROTOCOL_VERSION = "2025-06-18"
+
+        val SUPPORTED_PROTOCOL_VERSIONS = setOf(
+            "2025-06-18",
+            "2025-03-26",
+            "2024-11-05"
+        )
+
+        fun negotiateProtocolVersion(requested: String): String = when {
+            requested in SUPPORTED_PROTOCOL_VERSIONS -> requested
+            requested.startsWith("2025-06") -> "2025-06-18"
+            requested.startsWith("2025-") -> "2025-03-26"
+            requested.startsWith("2024-") -> "2024-11-05"
+            else -> LATEST_PROTOCOL_VERSION
+        }
 
         const val SERVER_INSTRUCTIONS =
-            "ORION exposes real, verified Android device observation and control via MCP. " +
-                "Always call `observe_screen` or `get_accessibility_tree` before tapping or typing so you act on real UI controls. " +
+            "ORION exposes real, verified Android device observation and control via MCP (compatible with ChatGPT Connectors, Claude, Gemini, and SPIKE). " +
+                "Use `search` and `fetch` to locate and inspect live screen elements, installed apps, or workflow telemetry, " +
+                "and always call `observe_screen` or `get_accessibility_tree` before tapping or typing. " +
                 "Use `open_app`, `open_url`, `tap_element`, `long_press_element`, `type_text`, `swipe`, `swipe_or_scroll`, `press_back`, " +
                 "and workflow tools (`execute_workflow`, `get_workflow_status`, `stop_workflow`). " +
                 "Every interaction respects ORION Autonomy Levels 0-4, re-observes to verify results, and redacts password/2FA/OAuth screens."
@@ -499,7 +681,123 @@ class OrionMcpProtocolEngine(
             )
         )
 
+        fun buildResourceTemplateDefinitions(): List<Map<String, Any>> = listOf(
+            mapOf(
+                "uriTemplate" to "orion://app/{package_name}",
+                "name" to "Installed Android App Metadata",
+                "description" to "Inspect whether a specific Android package is installed and launchable on the device.",
+                "mimeType" to "application/json"
+            ),
+            mapOf(
+                "uriTemplate" to "orion://workflow/{workflow_id}",
+                "name" to "ORION Workflow Snapshot",
+                "description" to "Fetch detailed execution status and history for an ORION workflow ID.",
+                "mimeType" to "application/json"
+            )
+        )
+
+        fun buildPromptDefinitions(): List<Map<String, Any>> = listOf(
+            mapOf(
+                "name" to "android_observe_and_act",
+                "description" to "Safely observe the current Android screen and execute a verified user-requested action.",
+                "arguments" to listOf(
+                    mapOf("name" to "goal", "description" to "What the user wants to accomplish on Android.", "required" to true)
+                )
+            ),
+            mapOf(
+                "name" to "open_app_and_search",
+                "description" to "Open an installed Android app, locate its search input via the accessibility tree, and submit a query.",
+                "arguments" to listOf(
+                    mapOf("name" to "app", "description" to "App display name or package (e.g., Chrome, YouTube).", "required" to true),
+                    mapOf("name" to "query", "description" to "Search query to type.", "required" to true)
+                )
+            ),
+            mapOf(
+                "name" to "diagnose_screen_issue",
+                "description" to "Inspect the current Android screen and Accessibility tree for errors, dialogs, or Colab tracebacks without mutating state.",
+                "arguments" to emptyList<Map<String, Any>>()
+            ),
+            mapOf(
+                "name" to "run_supervised_workflow",
+                "description" to "Launch a supervised multi-step ORION automation workflow and monitor status until verified completion.",
+                "arguments" to listOf(
+                    mapOf("name" to "goal", "description" to "End-to-end multi-step objective.", "required" to true),
+                    mapOf("name" to "max_steps", "description" to "Optional maximum steps (default 12).", "required" to false)
+                )
+            )
+        )
+
+        fun renderPrompt(name: String, arguments: Map<String, Any?>): Map<String, Any>? {
+            val goal = (arguments["goal"] as? String).orEmpty().trim().ifBlank { "inspect current Android screen" }
+            val app = (arguments["app"] as? String).orEmpty().trim().ifBlank { "Chrome" }
+            val query = (arguments["query"] as? String).orEmpty().trim().ifBlank { "ORION MCP" }
+            val maxSteps = (arguments["max_steps"] as? Number)?.toInt() ?: 12
+
+            val (description, instruction) = when (name) {
+                "android_observe_and_act" -> "Observe Android screen and execute verified action" to
+                    "First call `observe_screen` and `get_accessibility_tree` to inspect real visible UI elements. " +
+                    "Then accomplish this goal step-by-step using semantic Accessibility targets: \"$goal\". " +
+                    "Verify the screen changed after every action and stop immediately if a sensitive confirmation or password screen appears."
+
+                "open_app_and_search" -> "Open $app and search for $query" to
+                    "1. Call `open_app` with app=\"$app\".\n" +
+                    "2. Call `get_accessibility_tree` to locate the editable search input.\n" +
+                    "3. Call `tap_element` on the search field, then `type_text` with text=\"$query\".\n" +
+                    "4. Submit search and call `observe_screen` to verify the results."
+
+                "diagnose_screen_issue" -> "Read-only Android screen diagnostic" to
+                    "Call `get_device_status`, `observe_screen`, and `get_accessibility_tree` (read-only). " +
+                    "Summarize the foreground app, any permission dialogs, loading indicators, error messages, or Colab tracebacks without performing any taps."
+
+                "run_supervised_workflow" -> "Run supervised ORION workflow" to
+                    "Call `execute_workflow` with goal=\"$goal\" and max_steps=$maxSteps, then poll `get_workflow_status` to report verified progress and completion."
+
+                else -> return null
+            }
+
+            return linkedMapOf(
+                "description" to description,
+                "messages" to listOf(
+                    mapOf(
+                        "role" to "user",
+                        "content" to mapOf(
+                            "type" to "text",
+                            "text" to instruction
+                        )
+                    )
+                )
+            )
+        }
+
         fun buildToolDefinitions(): List<Map<String, Any>> = listOf(
+            // ChatGPT Custom Connector & Deep Research standard read-only search/fetch tools
+            toolSpec(
+                name = "search",
+                description = "Search live ORION Android device context—installed apps, visible screen controls, active workflow state, and ORION device resources—returning ChatGPT-compatible result references for `fetch`.",
+                properties = mapOf(
+                    "query" to mapOf(
+                        "type" to "string",
+                        "description" to "Search query (e.g., 'chrome', 'search button', 'workflow', 'screen', 'colab', 'status')."
+                    )
+                ),
+                required = listOf("query"),
+                readOnly = true,
+                destructive = false
+            ),
+            toolSpec(
+                name = "fetch",
+                description = "Fetch the complete live content and structured metadata for an ORION item ID returned by `search` (such as `orion://screen/live`, `orion://accessibility/tree`, `orion://device/status`, `orion://workflow/status`, or `orion://app/<package>`).",
+                properties = mapOf(
+                    "id" to mapOf(
+                        "type" to "string",
+                        "description" to "Unique ORION item ID returned by `search`."
+                    )
+                ),
+                required = listOf("id"),
+                readOnly = true,
+                destructive = false
+            ),
+            // Core 15 Android Automation MCP Tools
             toolSpec(
                 name = "observe_screen",
                 description = "Capture the current Android screen using Accessibility UI hierarchy, on-device ML Kit OCR, and an authorized JPEG screenshot (when MediaProjection Vision is active). Automatically redacts password, 2FA, and OAuth screens. (Backward-compatible alias: get_screen).",

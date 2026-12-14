@@ -67,15 +67,17 @@ fun OrionAgentAppRoot(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showAuditSheet by remember { mutableStateOf(false) }
     var showAppPickerSheet by remember { mutableStateOf(false) }
+    var showInspectorSheet by remember { mutableStateOf(false) }
     var activeConnectorSheet by remember { mutableStateOf<AiConnectorTarget?>(null) }
 
-    val anySheetOpen = showSettingsSheet || showAuditSheet || showAppPickerSheet || activeConnectorSheet != null
+    val anySheetOpen = showSettingsSheet || showAuditSheet || showAppPickerSheet || showInspectorSheet || activeConnectorSheet != null
 
     BackHandler(enabled = anySheetOpen || activeDestination != OrionHubDestination.DASHBOARD) {
         if (anySheetOpen) {
             showSettingsSheet = false
             showAuditSheet = false
             showAppPickerSheet = false
+            showInspectorSheet = false
             activeConnectorSheet = null
         } else {
             activeDestination = OrionHubDestination.DASHBOARD
@@ -150,6 +152,7 @@ fun OrionAgentAppRoot(
                             onOpenSettingsSheet = { showSettingsSheet = true },
                             onOpenAuditSheet = { showAuditSheet = true },
                             onOpenAppPickerSheet = { showAppPickerSheet = true },
+                            onOpenInspectorSheet = { showInspectorSheet = true },
                             onOpenConnectorSheet = { target -> activeConnectorSheet = target }
                         )
                         OrionHubDestination.PROVIDERS -> OrionProvidersAndSpikeScreen(viewModel = viewModel)
@@ -178,6 +181,13 @@ fun OrionAgentAppRoot(
             InstalledAppPickerBottomSheet(
                 viewModel = viewModel,
                 onDismiss = { showAppPickerSheet = false }
+            )
+        }
+
+        if (showInspectorSheet) {
+            OrionMcpInspectorBottomSheet(
+                viewModel = viewModel,
+                onDismiss = { showInspectorSheet = false }
             )
         }
 

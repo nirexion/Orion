@@ -32,6 +32,8 @@ import com.example.orion.core.OrionWorkflowRuntimeBus
 import com.example.orion.core.OrionWorkflowRuntimeSnapshot
 import com.example.orion.mcp.AndroidMcpToolExecutor
 import com.example.orion.mcp.InstalledLaunchableApp
+import com.example.orion.mcp.McpConformanceCheckResult
+import com.example.orion.mcp.McpInspectorCallResult
 import com.example.orion.mcp.McpServerRuntimeState
 import com.example.orion.mcp.OrionMcpHttpServer
 import com.example.orion.mcp.OrionMcpServerService
@@ -80,13 +82,13 @@ enum class AiConnectorTarget(
 ) {
     CHATGPT(
         displayName = "ChatGPT",
-        badge = "Custom MCP Connector",
+        badge = "OAuth 2.1 + Bearer MCP",
         androidPackage = "com.openai.chatgpt",
         webUrl = "https://chatgpt.com/",
         steps = listOf(
-            "Start ORION MCP Server and expose port 8765 over an HTTPS tunnel (Cloudflare Tunnel / ngrok / Tailscale Funnel).",
-            "Open ChatGPT → Settings → Connectors → Developer Mode → Add Custom MCP Server.",
-            "Paste the ORION Connector URL (/mcp) and Bearer Token below, then chat naturally in ChatGPT to control your phone."
+            "Start ORION MCP Server so your ORION endpoints (/mcp, /.well-known/oauth-protected-resource, /oauth/authorize) are active.",
+            "In ChatGPT -> Settings -> Apps & Connectors -> Create Connector, enter your ORION MCP Server URL below.",
+            "Choose OAuth 2.1 (auto-discovered by ChatGPT; approve with your ORION pairing token) OR Bearer Token authentication."
         )
     ),
     CLAUDE(
@@ -95,9 +97,9 @@ enum class AiConnectorTarget(
         androidPackage = "com.anthropic.claude",
         webUrl = "https://claude.ai/",
         steps = listOf(
-            "Start ORION MCP Server and copy your HTTPS tunnel URL (or Wi-Fi LAN URL for Claude Desktop on the same network).",
-            "Open Claude → Settings → Connectors / Integrations → Add Custom Remote MCP Server.",
-            "Paste the ORION Connector URL (/mcp) and Authorization Bearer header, then give Claude autonomous mobile tasks."
+            "Start ORION MCP Server on your Android device.",
+            "Open Claude -> Settings -> Connectors / Integrations -> Add Custom Remote MCP Server.",
+            "Enter your ORION MCP URL (/mcp) with OAuth 2.1 or Authorization: Bearer token to run Android actions."
         )
     ),
     GEMINI(
@@ -107,8 +109,8 @@ enum class AiConnectorTarget(
         webUrl = "https://gemini.google.com/",
         steps = listOf(
             "Start ORION MCP Server on your Android device (no Gemini API key needed).",
-            "Copy the ready-to-paste MCP Client JSON below into Gemini CLI (~/.gemini/settings.json) or your Gemini MCP connector.",
-            "Ask Gemini to inspect your screen, open Google Colab or any selected app, and execute verified mobile actions."
+            "Copy the ORION MCP JSON config below into Gemini CLI (~/.gemini/settings.json) or your Gemini MCP connector.",
+            "Ask Gemini to inspect your screen, search device context, or run verified mobile workflows."
         )
     )
 }
@@ -157,6 +159,15 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _selfTestResult = MutableStateFlow<String?>(null)
     val selfTestResult: StateFlow<String?> = _selfTestResult.asStateFlow()
+
+    private val _conformanceChecks = MutableStateFlow<List<McpConformanceCheckResult>>(emptyList())
+    val conformanceChecks: StateFlow<List<McpConformanceCheckResult>> = _conformanceChecks.asStateFlow()
+
+    private val _isRunningInspectorCall = MutableStateFlow(false)
+    val isRunningInspectorCall: StateFlow<Boolean> = _isRunningInspectorCall.asStateFlow()
+
+    private val _inspectorResult = MutableStateFlow<McpInspectorCallResult?>(null)
+    val inspectorResult: StateFlow<McpInspectorCallResult?> = _inspectorResult.asStateFlow()
 
     private val _isProbingExternalConnectivity = MutableStateFlow(false)
     val isProbingExternalConnectivity: StateFlow<Boolean> = _isProbingExternalConnectivity.asStateFlow()
@@ -419,8 +430,18 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(Dispatchers.IO) {
             val fresh = OrionMcpServerService.rotatePairingToken(credentialVault)
             _mcpPairingToken.value = fresh
-            _toastBanner.value = "Rotated encrypted MCP Bearer pairing token."
+            OrionMcpStateBus.revokeAllOAuthSessions()
+            _toastBanner.value = "Rotated MCP Bearer token and revoked prior OAuth 2.1 sessions."
         }
+    }
+
+    fun revokeAllMcpOAuthSessions() {
+        OrionMcpStateBus.revokeAllOAuthSessions()
+        _toastBanner.value = "Revoked all active OAuth 2.1 client tokens."
+    }
+
+    fun clearMcpWireLogs() {
+        OrionMcpStateBus.clearWireLogs()
     }
 
     fun setWorkScopeEntireScreen() {
@@ -477,7 +498,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     fun runLiveMcpSelfTest() {
         if (!mcpState.value.isRunning) {
-            _toastBanner.value = "Start the MCP Server first, then run the live handshake test."
+            _toastBanner.value = "Start the MCP Server first, then run the live conformance check."
             return
         }
         viewModelScope.launch {
@@ -485,17 +506,43 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             val port = mcpState.value.port
             val token = _mcpPairingToken.value
             val addressName = mcpState.value.displayHostLabel
-            val result = OrionMcpHttpServer.runLocalHandshakeSelfTest(port, token, addressName)
-            _isRunningSelfTest.value = false
-            result.onSuccess { summary ->
-                _selfTestResult.value = summary
-                _toastBanner.value = summary
-            }.onFailure { err ->
-                val msg = "MCP self-test failed: ${err.localizedMessage}"
-                _selfTestResult.value = msg
-                _toastBanner.value = msg
+            val checks = OrionMcpHttpServer.runChatGptConformanceSuite(port, token)
+            _conformanceChecks.value = checks
+            val passedCount = checks.count { it.passed }
+            val summary = if (passedCount == checks.size) {
+                "All $passedCount/${checks.size} ChatGPT MCP & OAuth 2.1 checks passed on $addressName (:$port)"
+            } else {
+                val failed = checks.firstOrNull { !it.passed }
+                "Conformance $passedCount/${checks.size}: ${failed?.label} (${failed?.detail})"
             }
+            _isRunningSelfTest.value = false
+            _selfTestResult.value = summary
+            _toastBanner.value = summary
         }
+    }
+
+    fun executeLiveInspectorRpc(rpcMethod: String, paramsJson: String = "{}") {
+        if (!mcpState.value.isRunning) {
+            _toastBanner.value = "Start the MCP Server first to send live requests."
+            return
+        }
+        viewModelScope.launch {
+            _isRunningInspectorCall.value = true
+            val res = OrionMcpHttpServer.executeLiveInspectorRpc(
+                port = mcpState.value.port,
+                bearerToken = _mcpPairingToken.value,
+                rpcMethod = rpcMethod,
+                paramsJson = paramsJson
+            )
+            _inspectorResult.value = res
+            _isRunningInspectorCall.value = false
+        }
+    }
+
+    fun executeLiveInspectorTool(toolName: String, argumentsJson: String = "{}") {
+        val cleanArgs = argumentsJson.trim().ifEmpty { "{}" }
+        val paramsJson = """{"name":"$toolName","arguments":$cleanArgs}"""
+        executeLiveInspectorRpc("tools/call", paramsJson)
     }
 
     fun buildConnectorConfigJson(target: AiConnectorTarget): String {
@@ -532,8 +579,10 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
             AiConnectorTarget.CHATGPT -> """
                 Connector Name: ${state.displayHostLabel}
                 MCP Server URL: $url
-                Authentication: Bearer Token
-                Header: Authorization: Bearer $token
+                OAuth 2.1 Discovery: ${state.oauthProtectedResourceUrl}
+                OAuth Auth Server: ${state.oauthAuthorizationServerUrl}
+                Auth Modes: OAuth 2.1 (PKCE S256) OR Bearer Token
+                Bearer Header: Authorization: Bearer $token
             """.trimIndent()
         }
     }

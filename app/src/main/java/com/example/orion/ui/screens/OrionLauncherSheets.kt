@@ -101,7 +101,6 @@ fun AiConnectorSetupBottomSheet(
     val configSnippet = remember(target, mcpState.effectiveConnectorUrl, pairingToken) {
         viewModel.buildConnectorConfigJson(target)
     }
-    val tunnelCommand = "cloudflared tunnel --url http://127.0.0.1:${mcpState.port}"
 
     fun copyText(label: String, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -136,7 +135,7 @@ fun AiConnectorSetupBottomSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Zero AI API keys needed. Chat inside ${target.displayName} as usual — ORION runs your mobile commands as an MCP tool connector.",
+                    text = "Zero AI API keys needed. Chat inside ${target.displayName} as usual — ORION serves real MCP 2025-06-18 endpoints with OAuth 2.1 (PKCE S256) and Bearer token authentication.",
                     style = MaterialTheme.typography.bodySmall,
                     color = OrionStatusVerified,
                     modifier = Modifier.padding(12.dp)
@@ -151,7 +150,7 @@ fun AiConnectorSetupBottomSheet(
                 )
             }
 
-            // HTTPS Tunnel Quick Command
+            // ORION Server Endpoints & OAuth 2.1 Discovery Card
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = OrionElevatedSurface,
@@ -163,23 +162,44 @@ fun AiConnectorSetupBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "HTTPS Tunnel Helper (Termux / PC)",
+                        text = "ORION Server Endpoints (OAuth 2.1 + MCP)",
                         style = MaterialTheme.typography.labelLarge,
                         color = OrionPrimaryCyan
                     )
                     Text(
-                        text = tunnelCommand,
+                        text = "MCP: ${mcpState.effectiveConnectorUrl}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = OrionTextPrimary
+                        color = OrionStatusVerified
                     )
-                    OutlinedButton(
-                        onClick = { copyText("Tunnel command", tunnelCommand) },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, OrionGlassBorder)
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Copy Tunnel Command", style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        text = "OAuth PRM: ${mcpState.oauthProtectedResourceUrl}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OrionTextSecondary
+                    )
+                    Text(
+                        text = "OAuth AS: ${mcpState.oauthAuthorizationServerUrl}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OrionTextSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { copyText("ORION MCP URL", mcpState.effectiveConnectorUrl) },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, OrionGlassBorder)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copy MCP URL", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = { copyText("OAuth Discovery URL", mcpState.oauthProtectedResourceUrl) },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, OrionGlassBorder)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copy OAuth URL", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
             }

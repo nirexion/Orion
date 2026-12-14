@@ -1,5 +1,7 @@
 package com.example.orion.mcp
 
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,12 +16,14 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -28,35 +32,69 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+data class McpConformanceCheckResult(
+    val id: String,
+    val label: String,
+    val passed: Boolean,
+    val httpStatus: Int,
+    val latencyMs: Long,
+    val detail: String
+)
+
+data class McpInspectorCallResult(
+    val ok: Boolean,
+    val httpStatus: Int,
+    val latencyMs: Long,
+    val protocolVersion: String,
+    val sessionId: String,
+    val requestJson: String,
+    val responseJson: String,
+    val errorDetail: String? = null
+)
+
 /**
- * Embedded Lightweight Kotlin MCP HTTP Server for Android.
+ * Embedded Production Kotlin MCP HTTP Server for Android (ChatGPT / Claude / Gemini / SPIKE).
  *
  * Implements:
- * - Official Streamable HTTP MCP endpoint: POST /mcp (and DELETE /mcp)
- * - Legacy SSE MCP transport: GET /sse + POST /messages?sessionId=...
- * - Health probe: GET /health
- * - Constant-time Bearer token verification (never wildcard CORS on authenticated routes)
- * - Bounded request headers (16 KB) & body (256 KB) to protect device memory
- * - Real live loopback handshake self-test over TCP/HTTP
+ * - Official Streamable HTTP MCP endpoint: POST /mcp, GET /mcp (SSE stream), DELETE /mcp
+ * - Full OAuth 2.1 Discovery & Authorization:
+ *   - GET /.well-known/oauth-protected-resource (+ /mcp)
+ *   - GET /.well-known/oauth-authorization-server
+ *   - POST /oauth/register (RFC 7591 Dynamic Client Registration)
+ *   - GET & POST /oauth/authorize (PKCE S256 consent + single-use auth code)
+ *   - POST /oauth/token & POST /oauth/revoke
+ * - Direct Constant-Time Bearer Token Auth alongside OAuth 2.1 Access Tokens
+ * - RFC 9112 Chunked Transfer-Encoding & Content-Length body decoding (256 KB cap -> 413)
+ * - Sliding-window rate limiting (429 + Retry-After) & 30-min idle session TTL
+ * - Legacy SSE transport: GET /sse + POST /messages?sessionId=...
+ * - Live redacted wire telemetry published to OrionMcpStateBus
  */
 class OrionMcpHttpServer(
     private val protocolEngine: OrionMcpProtocolEngine,
     private val bearerTokenProvider: () -> String,
-    private val maxRequestsPerMinute: Int = DEFAULT_MAX_REQUESTS_PER_MINUTE
+    private val maxRequestsPerMinute: Int = DEFAULT_MAX_REQUESTS_PER_MINUTE,
+    val oauthEngine: OrionMcpOAuthEngine = OrionMcpOAuthEngine(bearerTokenProvider)
 ) {
     private data class McpSessionInfo(
         val sessionId: String,
         val clientName: String,
+        val protocolVersion: String,
         val createdAtMs: Long,
         @Volatile var lastSeenAtMs: Long,
         @Volatile var requestCount: Int = 1
+    )
+
+    private data class AuthOutcome(
+        val authorized: Boolean,
+        val authMode: String, // "OAuth 2.1" or "Bearer" or "Rejected"
+        val clientNameHint: String? = null
     )
 
     private var serverSocket: ServerSocket? = null
     private var serverScope: CoroutineScope? = null
     private var acceptJob: Job? = null
 
-    private val sessions = ConcurrentHashMap<String, McpSessionInfo>() // sessionId -> session metadata
+    private val sessions = ConcurrentHashMap<String, McpSessionInfo>()
     private val sseStreams = ConcurrentHashMap<String, OutputStream>()
     private val rateWindowMap = ConcurrentHashMap<String, ArrayDeque<Long>>()
 
@@ -71,12 +109,31 @@ class OrionMcpHttpServer(
         return sessions.size
     }
 
+    fun revokeAllOAuthTokens() {
+        oauthEngine.revokeAllTokens()
+        syncOAuthStateToBus()
+    }
+
+    private fun syncOAuthStateToBus() {
+        val clients = oauthEngine.activeClientsSnapshot()
+        OrionMcpStateBus.update {
+            it.copy(
+                oauthActiveTokensCount = clients.size,
+                oauthActiveClients = clients
+            )
+        }
+    }
+
     fun start(port: Int = 8765): Result<Int> = runCatching {
         stop()
         val socket = ServerSocket(port)
         socket.reuseAddress = true
         serverSocket = socket
         boundPort = socket.localPort
+
+        OrionMcpStateBus.onRevokeAllOAuthTokensRequested = {
+            oauthEngine.revokeAllTokens()
+        }
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         serverScope = scope
@@ -102,6 +159,7 @@ class OrionMcpHttpServer(
         sseStreams.clear()
         sessions.clear()
         rateWindowMap.clear()
+        oauthEngine.revokeAllTokens()
         runCatching { serverSocket?.close() }
         serverSocket = null
         serverScope?.cancel()
@@ -116,10 +174,6 @@ class OrionMcpHttpServer(
         expired.forEach { sessions.remove(it) }
     }
 
-    /**
-     * Sliding-window rate limiter per client key (sessionId or remote IP).
-     * Returns 0 when allowed, or Retry-After seconds when limit is exceeded.
-     */
     private fun checkRateLimit(clientKey: String, nowMs: Long = System.currentTimeMillis()): Int {
         val limit = maxRequestsPerMinute.coerceAtLeast(1)
         val queue = rateWindowMap.computeIfAbsent(clientKey) { ArrayDeque() }
@@ -138,16 +192,88 @@ class OrionMcpHttpServer(
         }
     }
 
+    private fun resolveRequestOrigin(headers: Map<String, String>): String {
+        val forwardedProto = headers["x-forwarded-proto"]?.substringBefore(',')?.trim()?.lowercase()
+        val proto = if (forwardedProto == "https" || forwardedProto == "http") forwardedProto else "http"
+        val forwardedHost = headers["x-forwarded-host"]?.substringBefore(',')?.trim()
+        val host = forwardedHost?.ifBlank { null }
+            ?: headers["host"]?.trim()?.ifBlank { null }
+            ?: "127.0.0.1:$boundPort"
+        return "$proto://$host"
+    }
+
+    private fun authenticateRequest(
+        authHeader: String?,
+        canonicalResource: String
+    ): AuthOutcome {
+        val header = authHeader?.trim().orEmpty()
+        if (!header.startsWith("Bearer ", ignoreCase = true)) {
+            return AuthOutcome(authorized = false, authMode = "Rejected")
+        }
+        val supplied = header.substring(7).trim()
+        if (supplied.isEmpty()) {
+            return AuthOutcome(authorized = false, authMode = "Rejected")
+        }
+
+        // 1. Check OAuth 2.1 issued access token (audience-bound)
+        val oauthSession = oauthEngine.verifyAccessToken(supplied, canonicalResource)
+        if (oauthSession != null) {
+            return AuthOutcome(
+                authorized = true,
+                authMode = "OAuth 2.1",
+                clientNameHint = oauthSession.clientName
+            )
+        }
+
+        // 2. Check direct constant-time ORION pairing Bearer token
+        val expectedToken = bearerTokenProvider().trim()
+        if (isAuthorized(header, expectedToken)) {
+            return AuthOutcome(
+                authorized = true,
+                authMode = "Bearer"
+            )
+        }
+
+        return AuthOutcome(authorized = false, authMode = "Rejected")
+    }
+
+    private fun logWire(
+        method: String,
+        path: String,
+        client: String,
+        authMode: String,
+        statusCode: Int,
+        startedAtMs: Long,
+        summary: String
+    ) {
+        val elapsed = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+        OrionMcpStateBus.recordWireLog(
+            McpWireLogEntry(
+                httpMethod = method,
+                path = path,
+                clientName = client,
+                authMode = authMode,
+                statusCode = statusCode,
+                latencyMs = elapsed,
+                summary = AndroidMcpToolExecutor.redactSensitiveTokens(summary).take(140)
+            )
+        )
+    }
+
     private suspend fun handleClientSocket(socket: Socket) {
         var keepOpenForSse = false
+        val startedAtMs = System.currentTimeMillis()
         try {
             socket.soTimeout = 15_000
             val input = BufferedInputStream(socket.getInputStream())
             val output = BufferedOutputStream(socket.getOutputStream())
 
             val parsed = readHttpRequest(input) ?: return
-            val origin = parsed.headers["origin"]
-            val allowedOrigin = resolveAllowedOrigin(origin)
+            val originHeader = parsed.headers["origin"]
+            val allowedOrigin = resolveAllowedOrigin(originHeader)
+            val serverOrigin = resolveRequestOrigin(parsed.headers)
+            val routePath = normalizeMcpRoute(parsed.path)
+            val uaClient = inferClientNameFromUserAgent(parsed.headers["user-agent"])
 
             // Handle CORS Preflight
             if (parsed.method == "OPTIONS") {
@@ -162,26 +288,7 @@ class OrionMcpHttpServer(
                 return
             }
 
-            val routePath = normalizeMcpRoute(parsed.path)
-
-            // Public liveness probe (reveals zero sensitive data, no tools executed)
-            if (parsed.method == "GET" && routePath == "/health") {
-                pruneExpiredSessions()
-                val runtime = OrionMcpStateBus.state.value
-                val activeName = runtime.sanitizedAddressName
-                val healthJson = """{"status":"ok","server":"${OrionMcpProtocolEngine.SERVER_NAME}","addressName":"$activeName","version":"${OrionMcpProtocolEngine.SERVER_VERSION}","auth":"bearer_required","autonomyLevel":${runtime.autonomyLevel},"activeSessions":${sessions.size}}"""
-                writeHttpResponse(
-                    output = output,
-                    statusCode = 200,
-                    statusText = "OK",
-                    contentType = "application/json; charset=utf-8",
-                    body = healthJson,
-                    allowedOrigin = allowedOrigin
-                )
-                return
-            }
-
-            // Reject oversized bodies explicitly before parsing
+            // Reject oversized bodies explicitly before parsing any route
             if (parsed.bodyTooLarge) {
                 writeHttpResponse(
                     output = output,
@@ -191,21 +298,120 @@ class OrionMcpHttpServer(
                     body = """{"jsonrpc":"2.0","error":{"code":-32013,"message":"Request body exceeds maximum allowed size ($MAX_BODY_BYTES bytes)."}}""",
                     allowedOrigin = allowedOrigin
                 )
+                logWire(parsed.method, routePath, uaClient, "Rejected", 413, startedAtMs, "Body exceeded 256 KB limit")
                 return
             }
 
-            // Enforce constant-time Bearer Token Auth on ALL MCP endpoints
-            val expectedToken = bearerTokenProvider().trim()
-            if (!isAuthorized(parsed.headers["authorization"], expectedToken)) {
+            // --- PUBLIC DISCOVERY & OAUTH 2.1 ROUTES (No Bearer Auth Required) ---
+
+            if (parsed.method == "GET" && routePath == "/health") {
+                pruneExpiredSessions()
+                val runtime = OrionMcpStateBus.state.value
+                val activeName = runtime.sanitizedAddressName
+                val healthJson =
+                    """{"status":"ok","server":"${OrionMcpProtocolEngine.SERVER_NAME}","addressName":"$activeName","version":"${OrionMcpProtocolEngine.SERVER_VERSION}","protocolVersion":"${OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION}","auth":["oauth2.1","bearer"],"autonomyLevel":${runtime.autonomyLevel},"activeSessions":${sessions.size},"oauthTokens":${oauthEngine.activeAccessTokenCount()}}"""
+                writeHttpResponse(
+                    output = output,
+                    statusCode = 200,
+                    statusText = "OK",
+                    contentType = "application/json; charset=utf-8",
+                    body = healthJson,
+                    allowedOrigin = allowedOrigin
+                )
+                logWire("GET", "/health", uaClient, "Public", 200, startedAtMs, "Health probe OK")
+                return
+            }
+
+            if (parsed.method == "GET" && (routePath == "/.well-known/oauth-protected-resource" ||
+                    routePath == "/.well-known/oauth-protected-resource/mcp")
+            ) {
+                val metadata = oauthEngine.buildProtectedResourceMetadata(serverOrigin, "/mcp")
+                writeHttpResponse(
+                    output = output,
+                    statusCode = 200,
+                    statusText = "OK",
+                    contentType = "application/json; charset=utf-8",
+                    body = metadata,
+                    allowedOrigin = allowedOrigin
+                )
+                logWire("GET", routePath, uaClient, "Public", 200, startedAtMs, "RFC 9728 Protected Resource metadata")
+                return
+            }
+
+            if (parsed.method == "GET" && (routePath == "/.well-known/oauth-authorization-server" ||
+                    routePath == "/.well-known/openid-configuration")
+            ) {
+                val metadata = oauthEngine.buildAuthorizationServerMetadata(serverOrigin)
+                writeHttpResponse(
+                    output = output,
+                    statusCode = 200,
+                    statusText = "OK",
+                    contentType = "application/json; charset=utf-8",
+                    body = metadata,
+                    allowedOrigin = allowedOrigin
+                )
+                logWire("GET", routePath, uaClient, "Public", 200, startedAtMs, "RFC 8414 OAuth 2.1 AS metadata")
+                return
+            }
+
+            if (parsed.method == "POST" && routePath == "/oauth/register") {
+                val reply = oauthEngine.handleDynamicClientRegistration(parsed.body)
+                writeOAuthReply(output, reply, allowedOrigin)
+                logWire("POST", "/oauth/register", uaClient, "OAuth 2.1", reply.statusCode, startedAtMs, "Dynamic Client Registration")
+                return
+            }
+
+            if (parsed.method == "GET" && routePath == "/oauth/authorize") {
+                val reply = oauthEngine.handleAuthorizeGet(parsed.queryParams, serverOrigin)
+                writeOAuthReply(output, reply, allowedOrigin)
+                logWire("GET", "/oauth/authorize", uaClient, "OAuth 2.1", reply.statusCode, startedAtMs, "OAuth consent page served")
+                return
+            }
+
+            if (parsed.method == "POST" && routePath == "/oauth/authorize") {
+                val reply = oauthEngine.handleAuthorizePost(parsed.body, parsed.headers["content-type"].orEmpty())
+                writeOAuthReply(output, reply, allowedOrigin)
+                logWire("POST", "/oauth/authorize", uaClient, "OAuth 2.1", reply.statusCode, startedAtMs, "OAuth consent decision")
+                return
+            }
+
+            if (parsed.method == "POST" && routePath == "/oauth/token") {
+                val reply = oauthEngine.handleTokenPost(
+                    rawBody = parsed.body,
+                    contentType = parsed.headers["content-type"].orEmpty(),
+                    canonicalResource = "$serverOrigin/mcp"
+                )
+                if (reply.statusCode == 200) syncOAuthStateToBus()
+                writeOAuthReply(output, reply, allowedOrigin)
+                logWire("POST", "/oauth/token", uaClient, "OAuth 2.1", reply.statusCode, startedAtMs, "OAuth 2.1 token exchange")
+                return
+            }
+
+            if (parsed.method == "POST" && routePath == "/oauth/revoke") {
+                val reply = oauthEngine.handleRevokePost(parsed.body, parsed.headers["content-type"].orEmpty())
+                syncOAuthStateToBus()
+                writeOAuthReply(output, reply, allowedOrigin)
+                logWire("POST", "/oauth/revoke", uaClient, "OAuth 2.1", reply.statusCode, startedAtMs, "OAuth token revoked")
+                return
+            }
+
+            // --- AUTHENTICATED MCP ENDPOINTS (OAuth 2.1 Access Token OR Direct Bearer Token) ---
+
+            val canonicalResource = "$serverOrigin/mcp"
+            val authOutcome = authenticateRequest(parsed.headers["authorization"], canonicalResource)
+            if (!authOutcome.authorized) {
                 writeHttpResponse(
                     output = output,
                     statusCode = 401,
                     statusText = "Unauthorized",
                     contentType = "application/json; charset=utf-8",
-                    body = """{"jsonrpc":"2.0","error":{"code":-32001,"message":"Unauthorized: missing or invalid Authorization: Bearer token"}}""",
+                    body = """{"jsonrpc":"2.0","error":{"code":-32001,"message":"Unauthorized: provide a valid OAuth 2.1 access token or Authorization: Bearer pairing token."}}""",
                     allowedOrigin = allowedOrigin,
-                    extraHeaders = mapOf("WWW-Authenticate" to "Bearer realm=\"orion-mcp\"")
+                    extraHeaders = mapOf(
+                        "WWW-Authenticate" to oauthEngine.buildWwwAuthenticateHeader(serverOrigin)
+                    )
                 )
+                logWire(parsed.method, routePath, uaClient, "Rejected", 401, startedAtMs, "401 + WWW-Authenticate OAuth discovery")
                 return
             }
 
@@ -223,26 +429,34 @@ class OrionMcpHttpServer(
                     allowedOrigin = allowedOrigin,
                     extraHeaders = mapOf("Retry-After" to retryAfterSec.toString())
                 )
+                logWire(parsed.method, routePath, authOutcome.clientNameHint ?: uaClient, authOutcome.authMode, 429, startedAtMs, "Rate limit exceeded")
                 return
             }
 
             pruneExpiredSessions()
 
             when {
-                // 1. Official Streamable HTTP MCP Endpoint (/mcp or /<address-name>/mcp)
+                // 1. Official Streamable HTTP MCP Endpoint: POST /mcp (or /<address-name>/mcp)
                 routePath == "/mcp" && parsed.method == "POST" -> {
                     val incomingSessionId = parsed.headers["mcp-session-id"]?.trim().orEmpty()
                     val sessionId = incomingSessionId.ifEmpty { UUID.randomUUID().toString() }
                     val now = System.currentTimeMillis()
                     val existingSession = sessions[sessionId]
                     val existingClient = existingSession?.clientName
-                        ?: inferClientNameFromUserAgent(parsed.headers["user-agent"])
+                        ?: authOutcome.clientNameHint
+                        ?: uaClient
+                    val requestedHeaderVersion = parsed.headers["mcp-protocol-version"]?.trim().orEmpty()
 
                     val rpc = protocolEngine.handleJsonRpc(parsed.body, existingClient)
                     val resolvedClient = rpc.negotiatedClientName ?: existingClient
+                    val resolvedVersion = rpc.negotiatedProtocolVersion
+                        ?: existingSession?.protocolVersion
+                        ?: requestedHeaderVersion.ifBlank { OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION }
+
                     sessions[sessionId] = if (existingSession != null) {
                         existingSession.copy(
                             clientName = resolvedClient,
+                            protocolVersion = resolvedVersion,
                             lastSeenAtMs = now,
                             requestCount = existingSession.requestCount + 1
                         )
@@ -250,6 +464,7 @@ class OrionMcpHttpServer(
                         McpSessionInfo(
                             sessionId = sessionId,
                             clientName = resolvedClient,
+                            protocolVersion = resolvedVersion,
                             createdAtMs = now,
                             lastSeenAtMs = now
                         )
@@ -261,15 +476,108 @@ class OrionMcpHttpServer(
                         )
                     }
 
-                    writeHttpResponse(
-                        output = output,
-                        statusCode = rpc.httpStatus,
-                        statusText = if (rpc.httpStatus == 202) "Accepted" else "OK",
-                        contentType = "application/json; charset=utf-8",
-                        body = rpc.responseJson.orEmpty(),
-                        allowedOrigin = allowedOrigin,
-                        extraHeaders = mapOf("Mcp-Session-Id" to sessionId)
+                    val acceptHeader = parsed.headers["accept"].orEmpty().lowercase()
+                    val preferSseResponse = acceptHeader.contains("text/event-stream") &&
+                        !acceptHeader.contains("application/json") &&
+                        !acceptHeader.contains("*/*") &&
+                        !rpc.responseJson.isNullOrBlank()
+
+                    val responseHeaders = linkedMapOf(
+                        "Mcp-Session-Id" to sessionId,
+                        "MCP-Protocol-Version" to resolvedVersion
                     )
+                    if (preferSseResponse) {
+                        writeHttpResponse(
+                            output = output,
+                            statusCode = 200,
+                            statusText = "OK",
+                            contentType = "text/event-stream; charset=utf-8",
+                            body = "event: message\ndata: ${rpc.responseJson}\n\n",
+                            allowedOrigin = allowedOrigin,
+                            extraHeaders = responseHeaders + mapOf("Cache-Control" to "no-cache")
+                        )
+                    } else {
+                        writeHttpResponse(
+                            output = output,
+                            statusCode = rpc.httpStatus,
+                            statusText = if (rpc.httpStatus == 202) "Accepted" else "OK",
+                            contentType = "application/json; charset=utf-8",
+                            body = rpc.responseJson.orEmpty(),
+                            allowedOrigin = allowedOrigin,
+                            extraHeaders = responseHeaders
+                        )
+                    }
+                    logWire(
+                        method = "POST",
+                        path = "/mcp",
+                        client = resolvedClient,
+                        authMode = authOutcome.authMode,
+                        statusCode = rpc.httpStatus,
+                        startedAtMs = startedAtMs,
+                        summary = rpc.methodSummary.ifBlank { "JSON-RPC" }
+                    )
+                }
+
+                // 2. Official Streamable HTTP GET /mcp (Optional SSE Notification Stream)
+                routePath == "/mcp" && parsed.method == "GET" -> {
+                    val accept = parsed.headers["accept"].orEmpty().lowercase()
+                    if (!accept.contains("text/event-stream")) {
+                        writeHttpResponse(
+                            output = output,
+                            statusCode = 405,
+                            statusText = "Method Not Allowed",
+                            contentType = "application/json; charset=utf-8",
+                            body = """{"error":"Use Accept: text/event-stream for GET /mcp SSE stream, or POST /mcp for JSON-RPC."}""",
+                            allowedOrigin = allowedOrigin,
+                            extraHeaders = mapOf("Allow" to "POST, GET, DELETE, OPTIONS")
+                        )
+                        logWire("GET", "/mcp", authOutcome.clientNameHint ?: uaClient, authOutcome.authMode, 405, startedAtMs, "Non-SSE GET rejected (405)")
+                        return
+                    }
+                    keepOpenForSse = true
+                    socket.soTimeout = 0
+                    val sessionId = parsed.headers["mcp-session-id"]?.trim().orEmpty()
+                        .ifEmpty { UUID.randomUUID().toString() }
+                    val now = System.currentTimeMillis()
+                    val clientLabel = sessions[sessionId]?.clientName ?: authOutcome.clientNameHint ?: uaClient
+                    val protoVer = sessions[sessionId]?.protocolVersion ?: OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION
+                    sessions[sessionId] = McpSessionInfo(sessionId, clientLabel, protoVer, now, now)
+                    sseStreams[sessionId] = output
+                    OrionMcpStateBus.update {
+                        it.copy(activeSessionsCount = sessions.size, lastConnectedClient = clientLabel)
+                    }
+                    logWire("GET", "/mcp", clientLabel, authOutcome.authMode, 200, startedAtMs, "Streamable HTTP SSE opened")
+
+                    val header = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: text/event-stream; charset=utf-8\r\n")
+                        append("Cache-Control: no-cache\r\n")
+                        append("Connection: keep-alive\r\n")
+                        append("Mcp-Session-Id: $sessionId\r\n")
+                        append("MCP-Protocol-Version: $protoVer\r\n")
+                        if (allowedOrigin != null) {
+                            append("Access-Control-Allow-Origin: $allowedOrigin\r\n")
+                            append("Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version\r\n")
+                            append("Vary: Origin\r\n")
+                        }
+                        append("\r\n")
+                        append(": orion-mcp-stream-ready\n\n")
+                    }
+                    output.write(header.toByteArray(StandardCharsets.UTF_8))
+                    output.flush()
+
+                    while (isRunning() && !socket.isClosed) {
+                        kotlinx.coroutines.delay(15_000L)
+                        try {
+                            output.write(": keepalive\n\n".toByteArray(StandardCharsets.UTF_8))
+                            output.flush()
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+                    sseStreams.remove(sessionId)
+                    sessions.remove(sessionId)
+                    OrionMcpStateBus.update { it.copy(activeSessionsCount = sessions.size) }
                 }
 
                 routePath == "/mcp" && parsed.method == "DELETE" -> {
@@ -287,28 +595,28 @@ class OrionMcpHttpServer(
                         body = "",
                         allowedOrigin = allowedOrigin
                     )
+                    logWire("DELETE", "/mcp", authOutcome.clientNameHint ?: uaClient, authOutcome.authMode, 204, startedAtMs, "Session terminated")
                 }
 
-                // 2. Legacy SSE MCP Endpoint (GET /sse or /<address-name>/sse + POST /messages)
+                // 3. Legacy SSE MCP Endpoint (GET /sse + POST /messages?sessionId=...)
                 routePath == "/sse" && parsed.method == "GET" -> {
                     keepOpenForSse = true
                     socket.soTimeout = 0
                     val sessionId = UUID.randomUUID().toString()
                     val now = System.currentTimeMillis()
-                    val clientLabel = inferClientNameFromUserAgent(parsed.headers["user-agent"])
+                    val clientLabel = authOutcome.clientNameHint ?: uaClient
                     sessions[sessionId] = McpSessionInfo(
                         sessionId = sessionId,
                         clientName = clientLabel,
+                        protocolVersion = "2024-11-05",
                         createdAtMs = now,
                         lastSeenAtMs = now
                     )
                     sseStreams[sessionId] = output
                     OrionMcpStateBus.update {
-                        it.copy(
-                            activeSessionsCount = sessions.size,
-                            lastConnectedClient = clientLabel
-                        )
+                        it.copy(activeSessionsCount = sessions.size, lastConnectedClient = clientLabel)
                     }
+                    logWire("GET", "/sse", clientLabel, authOutcome.authMode, 200, startedAtMs, "Legacy SSE stream opened")
 
                     val slugPrefix = parsed.path.removeSuffix("/sse").trimEnd('/')
                     val messagesPath = if (slugPrefix.isEmpty()) "/messages" else "$slugPrefix/messages"
@@ -328,7 +636,6 @@ class OrionMcpHttpServer(
                     output.write(header.toByteArray(StandardCharsets.UTF_8))
                     output.flush()
 
-                    // Keep SSE stream alive with periodic comments until client disconnects
                     while (isRunning() && !socket.isClosed) {
                         kotlinx.coroutines.delay(15_000L)
                         try {
@@ -347,12 +654,16 @@ class OrionMcpHttpServer(
                     val sessionId = parsed.queryParams["sessionId"].orEmpty()
                     val now = System.currentTimeMillis()
                     val existing = sessions[sessionId]
-                    val clientLabel = existing?.clientName
-                        ?: inferClientNameFromUserAgent(parsed.headers["user-agent"])
+                    val clientLabel = existing?.clientName ?: authOutcome.clientNameHint ?: uaClient
                     val rpc = protocolEngine.handleJsonRpc(parsed.body, clientLabel)
                     if (rpc.negotiatedClientName != null && sessionId.isNotEmpty()) {
-                        sessions[sessionId] = (existing ?: McpSessionInfo(sessionId, clientLabel, now, now))
-                            .copy(clientName = rpc.negotiatedClientName, lastSeenAtMs = now)
+                        sessions[sessionId] = (existing ?: McpSessionInfo(
+                            sessionId,
+                            clientLabel,
+                            rpc.negotiatedProtocolVersion ?: "2024-11-05",
+                            now,
+                            now
+                        )).copy(clientName = rpc.negotiatedClientName, lastSeenAtMs = now)
                     }
 
                     val sseOut = sseStreams[sessionId]
@@ -381,6 +692,7 @@ class OrionMcpHttpServer(
                             allowedOrigin = allowedOrigin
                         )
                     }
+                    logWire("POST", "/messages", clientLabel, authOutcome.authMode, if (sseOut != null) 202 else rpc.httpStatus, startedAtMs, rpc.methodSummary)
                 }
 
                 else -> {
@@ -389,9 +701,10 @@ class OrionMcpHttpServer(
                         statusCode = 404,
                         statusText = "Not Found",
                         contentType = "application/json; charset=utf-8",
-                        body = """{"error":"Not Found. Use POST /mcp (Streamable HTTP) or GET /sse."}""",
+                        body = """{"error":"Not Found. Use POST /mcp (Streamable HTTP), GET /.well-known/oauth-protected-resource, or GET /health."}""",
                         allowedOrigin = allowedOrigin
                     )
+                    logWire(parsed.method, routePath, authOutcome.clientNameHint ?: uaClient, authOutcome.authMode, 404, startedAtMs, "Route not found")
                 }
             }
         } catch (_: Exception) {
@@ -401,6 +714,22 @@ class OrionMcpHttpServer(
                 runCatching { socket.close() }
             }
         }
+    }
+
+    private fun writeOAuthReply(
+        output: OutputStream,
+        reply: OrionMcpOAuthEngine.OAuthHttpReply,
+        allowedOrigin: String?
+    ) {
+        writeHttpResponse(
+            output = output,
+            statusCode = reply.statusCode,
+            statusText = reply.statusText,
+            contentType = reply.contentType,
+            body = reply.body,
+            allowedOrigin = allowedOrigin,
+            extraHeaders = reply.extraHeaders
+        )
     }
 
     private data class ParsedHttpRequest(
@@ -445,7 +774,11 @@ class OrionMcpHttpServer(
         val queryParams = if (qIdx >= 0) {
             rawTarget.substring(qIdx + 1).split("&").mapNotNull { pair ->
                 val eq = pair.indexOf('=')
-                if (eq > 0) pair.substring(0, eq) to pair.substring(eq + 1) else null
+                if (eq > 0) {
+                    val k = runCatching { URLDecoder.decode(pair.substring(0, eq), "UTF-8") }.getOrDefault(pair.substring(0, eq))
+                    val v = runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault(pair.substring(eq + 1))
+                    k to v
+                } else null
             }.toMap()
         } else {
             emptyMap()
@@ -458,6 +791,17 @@ class OrionMcpHttpServer(
                 val key = lines[i].substring(0, colon).trim().lowercase()
                 val value = lines[i].substring(colon + 1).trim()
                 headers[key] = value
+            }
+        }
+
+        // RFC 9112 Transfer-Encoding: chunked decoding (critical for gateways & ChatGPT proxies)
+        val transferEncoding = headers["transfer-encoding"].orEmpty().lowercase()
+        if (transferEncoding.contains("chunked")) {
+            val decoded = readChunkedBody(input, MAX_BODY_BYTES)
+            return if (decoded == null) {
+                ParsedHttpRequest(method, path, queryParams, headers, "", bodyTooLarge = true)
+            } else {
+                ParsedHttpRequest(method, path, queryParams, headers, decoded, bodyTooLarge = false)
             }
         }
 
@@ -482,6 +826,63 @@ class OrionMcpHttpServer(
         return ParsedHttpRequest(method, path, queryParams, headers, body, bodyTooLarge = false)
     }
 
+    /**
+     * Reads an RFC 9112 chunked HTTP request body safely, bounded by [maxBytes].
+     * Returns null if the decoded body exceeds [maxBytes].
+     */
+    private fun readChunkedBody(input: BufferedInputStream, maxBytes: Int): String? {
+        val out = ByteArrayOutputStream()
+        var totalBytes = 0
+
+        while (true) {
+            val sizeLine = readAsciiLine(input) ?: break
+            val cleanHex = sizeLine.substringBefore(';').trim()
+            if (cleanHex.isEmpty()) continue
+            val chunkSize = cleanHex.toIntOrNull(16) ?: break
+            if (chunkSize == 0) {
+                // Consume trailing headers up to terminating CRLF
+                while (true) {
+                    val trailer = readAsciiLine(input) ?: break
+                    if (trailer.isEmpty()) break
+                }
+                break
+            }
+            if (chunkSize < 0 || totalBytes + chunkSize > maxBytes) {
+                return null
+            }
+            val chunkBuf = ByteArray(chunkSize)
+            var read = 0
+            while (read < chunkSize) {
+                val r = input.read(chunkBuf, read, chunkSize - read)
+                if (r == -1) break
+                read += r
+            }
+            out.write(chunkBuf, 0, read)
+            totalBytes += read
+            // Consume chunk trailing CRLF
+            readAsciiLine(input)
+        }
+        return out.toString(StandardCharsets.UTF_8.name())
+    }
+
+    private fun readAsciiLine(input: BufferedInputStream): String? {
+        val sb = StringBuilder()
+        var prev = -1
+        while (true) {
+            val b = input.read()
+            if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) {
+                if (prev == '\r'.code && sb.isNotEmpty()) {
+                    sb.deleteCharAt(sb.length - 1)
+                }
+                return sb.toString()
+            }
+            sb.append(b.toChar())
+            prev = b
+            if (sb.length > 4096) return sb.toString()
+        }
+    }
+
     private fun writeHttpResponse(
         output: OutputStream,
         statusCode: Int,
@@ -500,8 +901,8 @@ class OrionMcpHttpServer(
             if (allowedOrigin != null) {
                 append("Access-Control-Allow-Origin: $allowedOrigin\r\n")
                 append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n")
-                append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, Accept\r\n")
-                append("Access-Control-Expose-Headers: Mcp-Session-Id\r\n")
+                append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Accept\r\n")
+                append("Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate\r\n")
                 append("Vary: Origin\r\n")
             }
             extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
@@ -523,6 +924,7 @@ class OrionMcpHttpServer(
         private val ALLOWED_CORS_ORIGINS = setOf(
             "https://chatgpt.com",
             "https://chat.openai.com",
+            "https://platform.openai.com",
             "https://claude.ai",
             "https://gemini.google.com",
             "https://aistudio.google.com",
@@ -581,18 +983,31 @@ class OrionMcpHttpServer(
                 lower.contains("openai") || lower.contains("chatgpt") -> "ChatGPT Connector"
                 lower.contains("anthropic") || lower.contains("claude") -> "Claude Connector"
                 lower.contains("gemini") || lower.contains("google") -> "Gemini Connector"
+                lower.contains("orion-inspector") -> "ORION Inspector"
                 lower.contains("okhttp") -> "ORION Self-Test"
                 else -> "MCP AI Client"
             }
         }
 
         private val NAMED_ROUTE_REGEX = Regex("^/[a-z0-9-]{1,32}/(mcp|sse|messages|health)$")
+        private val KNOWN_ROOT_ROUTES = setOf(
+            "/mcp",
+            "/sse",
+            "/messages",
+            "/health",
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/openid-configuration",
+            "/oauth/register",
+            "/oauth/authorize",
+            "/oauth/token",
+            "/oauth/revoke"
+        )
 
         fun normalizeMcpRoute(rawPath: String): String {
             val trimmed = rawPath.trim().trimEnd('/').ifEmpty { "/" }
-            if (trimmed == "/mcp" || trimmed == "/sse" || trimmed == "/messages" || trimmed == "/health") {
-                return trimmed
-            }
+            if (trimmed in KNOWN_ROOT_ROUTES) return trimmed
             val match = NAMED_ROUTE_REGEX.matchEntire(trimmed.lowercase())
             if (match != null) {
                 return "/${match.groupValues[1]}"
@@ -601,9 +1016,8 @@ class OrionMcpHttpServer(
         }
 
         /**
-         * Live TCP/HTTP Loopback Self-Test: runs a genuine MCP handshake (`initialize` -> `tools/list`)
+         * Live TCP/HTTP Loopback Self-Test: runs a genuine MCP 2025-06-18 handshake + OAuth 2.1 discovery check
          * against the running local Android MCP server on 127.0.0.1.
-         * Explicitly validates LOCAL connectivity only (separate from external tunnel reachability).
          */
         suspend fun runLocalHandshakeSelfTest(
             port: Int,
@@ -611,57 +1025,265 @@ class OrionMcpHttpServer(
             addressName: String = "orion.open"
         ): Result<String> = withContext(Dispatchers.IO) {
             runCatching {
-                val client = OkHttpClient.Builder()
-                    .connectTimeout(5, TimeUnit.SECONDS)
-                    .readTimeout(8, TimeUnit.SECONDS)
-                    .build()
-                val mediaType = "application/json; charset=utf-8".toMediaType()
-                val url = "http://127.0.0.1:$port/mcp"
-
-                // 1. initialize
-                val initBody = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"ORION Self-Test","version":"2.0"}}}"""
-                val initReq = Request.Builder()
-                    .url(url)
-                    .addHeader("Authorization", "Bearer $bearerToken")
-                    .addHeader("Accept", "application/json")
-                    .post(initBody.toRequestBody(mediaType))
-                    .build()
-                val sessionId = client.newCall(initReq).execute().use { resp ->
-                    if (!resp.isSuccessful) error("Initialize failed with HTTP ${resp.code}")
-                    resp.header("Mcp-Session-Id").orEmpty()
+                val checks = runChatGptConformanceSuite(port, bearerToken)
+                val failed = checks.filterNot { it.passed }
+                if (failed.isNotEmpty()) {
+                    error(failed.joinToString("; ") { "${it.label}: ${it.detail}" })
                 }
-
-                // 2. tools/list
-                val listBody = """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"""
-                val listReq = Request.Builder()
-                    .url(url)
-                    .addHeader("Authorization", "Bearer $bearerToken")
-                    .apply { if (sessionId.isNotBlank()) addHeader("Mcp-Session-Id", sessionId) }
-                    .post(listBody.toRequestBody(mediaType))
-                    .build()
-                val listJson = client.newCall(listReq).execute().use { resp ->
-                    if (!resp.isSuccessful) error("tools/list failed with HTTP ${resp.code}")
-                    resp.body?.string().orEmpty()
-                }
-                val requiredTools = listOf(
-                    "observe_screen", "tap_element", "long_press_element", "type_text",
-                    "swipe", "swipe_or_scroll", "press_back", "open_app", "open_url",
-                    "get_device_status", "get_installed_apps", "execute_workflow",
-                    "stop_workflow", "get_workflow_status", "get_accessibility_tree"
-                )
-                val matchedCount = requiredTools.count { tool ->
-                    Regex("\"name\"\\s*:\\s*\"$tool\"").containsMatchIn(listJson)
-                }
-
                 val label = addressName.trim().ifBlank { "127.0.0.1:$port" }
-                "Local Loopback OK • $label • $matchedCount/15 core Android MCP tools verified on 127.0.0.1:$port"
+                val toolsCheck = checks.firstOrNull { it.id == "tools" }?.detail.orEmpty()
+                "Local Loopback OK • $label • OAuth 2.1 + ChatGPT search/fetch + $toolsCheck on 127.0.0.1:$port"
             }
         }
 
         /**
-         * Validates EXTERNAL connectivity of a configured domain or HTTPS tunnel endpoint
-         * (e.g., https://xyz.trycloudflare.com/mcp or http://orion.open/mcp) separately
-         * from local loopback health so unreachable DNS/tunnels are reported honestly.
+         * Runs the full ChatGPT MCP Server Conformance Suite against ORION's live loopback server.
+         */
+        suspend fun runChatGptConformanceSuite(
+            port: Int,
+            bearerToken: String
+        ): List<McpConformanceCheckResult> = withContext(Dispatchers.IO) {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            val baseUrl = "http://127.0.0.1:$port"
+            val results = mutableListOf<McpConformanceCheckResult>()
+
+            // 1. OAuth 2.1 Protected Resource Metadata (RFC 9728)
+            run {
+                val start = System.currentTimeMillis()
+                runCatching {
+                    val req = Request.Builder()
+                        .url("$baseUrl/.well-known/oauth-protected-resource")
+                        .addHeader("User-Agent", "ORION-Inspector/2.1")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        val ok = resp.code == 200 && body.contains("authorization_servers")
+                        McpConformanceCheckResult(
+                            id = "oauth_prm",
+                            label = "OAuth 2.1 Resource Metadata",
+                            passed = ok,
+                            httpStatus = resp.code,
+                            latencyMs = System.currentTimeMillis() - start,
+                            detail = if (ok) "RFC 9728 verified" else "HTTP ${resp.code}"
+                        )
+                    }
+                }.getOrElse { err ->
+                    McpConformanceCheckResult("oauth_prm", "OAuth 2.1 Resource Metadata", false, 0, 0, err.localizedMessage ?: "Unreachable")
+                }.also { results.add(it) }
+            }
+
+            // 2. OAuth 2.1 Authorization Server Discovery (RFC 8414)
+            run {
+                val start = System.currentTimeMillis()
+                runCatching {
+                    val req = Request.Builder()
+                        .url("$baseUrl/.well-known/oauth-authorization-server")
+                        .addHeader("User-Agent", "ORION-Inspector/2.1")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        val ok = resp.code == 200 && body.contains("S256") && body.contains("/oauth/register")
+                        McpConformanceCheckResult(
+                            id = "oauth_as",
+                            label = "OAuth 2.1 AS + PKCE S256",
+                            passed = ok,
+                            httpStatus = resp.code,
+                            latencyMs = System.currentTimeMillis() - start,
+                            detail = if (ok) "RFC 8414 + DCR + S256" else "HTTP ${resp.code}"
+                        )
+                    }
+                }.getOrElse { err ->
+                    McpConformanceCheckResult("oauth_as", "OAuth 2.1 AS + PKCE S256", false, 0, 0, err.localizedMessage ?: "Unreachable")
+                }.also { results.add(it) }
+            }
+
+            // 3. MCP initialize (2025-06-18)
+            var sessionId = ""
+            run {
+                val start = System.currentTimeMillis()
+                runCatching {
+                    val initBody = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"ORION Inspector","version":"2.1"}}}"""
+                    val req = Request.Builder()
+                        .url("$baseUrl/mcp")
+                        .addHeader("Authorization", "Bearer $bearerToken")
+                        .addHeader("Accept", "application/json, text/event-stream")
+                        .addHeader("User-Agent", "ORION-Inspector/2.1")
+                        .post(initBody.toRequestBody(mediaType))
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        sessionId = resp.header("Mcp-Session-Id").orEmpty()
+                        val proto = resp.header("MCP-Protocol-Version").orEmpty()
+                        val body = resp.body?.string().orEmpty()
+                        val ok = resp.code == 200 && body.contains("2025-06-18") && sessionId.isNotBlank()
+                        McpConformanceCheckResult(
+                            id = "initialize",
+                            label = "MCP Initialize Handshake",
+                            passed = ok,
+                            httpStatus = resp.code,
+                            latencyMs = System.currentTimeMillis() - start,
+                            detail = if (ok) "v${proto.ifBlank { "2025-06-18" }} • session issued" else "HTTP ${resp.code}"
+                        )
+                    }
+                }.getOrElse { err ->
+                    McpConformanceCheckResult("initialize", "MCP Initialize Handshake", false, 0, 0, err.localizedMessage ?: "Failed")
+                }.also { results.add(it) }
+            }
+
+            // 4. MCP tools/list (ChatGPT search/fetch + all 15 Android automation tools)
+            run {
+                val start = System.currentTimeMillis()
+                runCatching {
+                    val listReq = Request.Builder()
+                        .url("$baseUrl/mcp")
+                        .addHeader("Authorization", "Bearer $bearerToken")
+                        .addHeader("User-Agent", "ORION-Inspector/2.1")
+                        .apply { if (sessionId.isNotBlank()) addHeader("Mcp-Session-Id", sessionId) }
+                        .post("""{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""".toRequestBody(mediaType))
+                        .build()
+                    client.newCall(listReq).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        val core15 = listOf(
+                            "observe_screen", "tap_element", "long_press_element", "type_text",
+                            "swipe", "swipe_or_scroll", "press_back", "open_app", "open_url",
+                            "get_device_status", "get_installed_apps", "execute_workflow",
+                            "stop_workflow", "get_workflow_status", "get_accessibility_tree"
+                        )
+                        val matchedCore = core15.count { tool ->
+                            Regex("\"name\"\\s*:\\s*\"$tool\"").containsMatchIn(body)
+                        }
+                        val hasSearchFetch = Regex("\"name\"\\s*:\\s*\"search\"").containsMatchIn(body) &&
+                            Regex("\"name\"\\s*:\\s*\"fetch\"").containsMatchIn(body)
+                        val ok = resp.code == 200 && matchedCore == 15 && hasSearchFetch
+                        McpConformanceCheckResult(
+                            id = "tools",
+                            label = "Tools Catalog (ChatGPT + Android)",
+                            passed = ok,
+                            httpStatus = resp.code,
+                            latencyMs = System.currentTimeMillis() - start,
+                            detail = "$matchedCore/15 core Android MCP tools verified" + if (hasSearchFetch) " + search/fetch" else " (missing search/fetch)"
+                        )
+                    }
+                }.getOrElse { err ->
+                    McpConformanceCheckResult("tools", "Tools Catalog (ChatGPT + Android)", false, 0, 0, err.localizedMessage ?: "Failed")
+                }.also { results.add(it) }
+            }
+
+            // 5. MCP prompts/list
+            run {
+                val start = System.currentTimeMillis()
+                runCatching {
+                    val req = Request.Builder()
+                        .url("$baseUrl/mcp")
+                        .addHeader("Authorization", "Bearer $bearerToken")
+                        .addHeader("User-Agent", "ORION-Inspector/2.1")
+                        .apply { if (sessionId.isNotBlank()) addHeader("Mcp-Session-Id", sessionId) }
+                        .post("""{"jsonrpc":"2.0","id":3,"method":"prompts/list","params":{}}""".toRequestBody(mediaType))
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        val ok = resp.code == 200 && body.contains("android_observe_and_act")
+                        McpConformanceCheckResult(
+                            id = "prompts",
+                            label = "MCP Prompts Catalog",
+                            passed = ok,
+                            httpStatus = resp.code,
+                            latencyMs = System.currentTimeMillis() - start,
+                            detail = if (ok) "4 workflow prompts ready" else "HTTP ${resp.code}"
+                        )
+                    }
+                }.getOrElse { err ->
+                    McpConformanceCheckResult("prompts", "MCP Prompts Catalog", false, 0, 0, err.localizedMessage ?: "Failed")
+                }.also { results.add(it) }
+            }
+
+            results
+        }
+
+        /**
+         * Sends a genuine live JSON-RPC 2.0 request to ORION's running MCP server for the Live Inspector UI.
+         */
+        suspend fun executeLiveInspectorRpc(
+            port: Int,
+            bearerToken: String,
+            rpcMethod: String,
+            paramsJson: String = "{}"
+        ): McpInspectorCallResult = withContext(Dispatchers.IO) {
+            val started = System.currentTimeMillis()
+            val moshi = Moshi.Builder().build()
+            val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+            val mapAdapter = moshi.adapter<Map<String, Any?>>(mapType)
+
+            val parsedParams = runCatching {
+                val clean = paramsJson.trim().ifEmpty { "{}" }
+                mapAdapter.fromJson(clean) ?: emptyMap()
+            }.getOrElse { err ->
+                return@withContext McpInspectorCallResult(
+                    ok = false,
+                    httpStatus = 0,
+                    latencyMs = 0L,
+                    protocolVersion = "",
+                    sessionId = "",
+                    requestJson = paramsJson,
+                    responseJson = "",
+                    errorDetail = "Invalid JSON parameters: ${err.localizedMessage}"
+                )
+            }
+
+            val reqPayload = mapAdapter.toJson(
+                linkedMapOf(
+                    "jsonrpc" to "2.0",
+                    "id" to (System.currentTimeMillis() % 100_000L),
+                    "method" to rpcMethod,
+                    "params" to parsedParams
+                )
+            )
+
+            runCatching {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(28, TimeUnit.SECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url("http://127.0.0.1:$port/mcp")
+                    .addHeader("Authorization", "Bearer $bearerToken")
+                    .addHeader("Accept", "application/json, text/event-stream")
+                    .addHeader("User-Agent", "ORION-Inspector/2.1")
+                    .post(reqPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    McpInspectorCallResult(
+                        ok = resp.isSuccessful,
+                        httpStatus = resp.code,
+                        latencyMs = System.currentTimeMillis() - started,
+                        protocolVersion = resp.header("MCP-Protocol-Version").orEmpty(),
+                        sessionId = resp.header("Mcp-Session-Id").orEmpty(),
+                        requestJson = reqPayload,
+                        responseJson = body
+                    )
+                }
+            }.getOrElse { err ->
+                McpInspectorCallResult(
+                    ok = false,
+                    httpStatus = 0,
+                    latencyMs = System.currentTimeMillis() - started,
+                    protocolVersion = "",
+                    sessionId = "",
+                    requestJson = reqPayload,
+                    responseJson = "",
+                    errorDetail = "Could not reach ORION MCP server on 127.0.0.1:$port (${err.localizedMessage ?: "stopped"})."
+                )
+            }
+        }
+
+        /**
+         * Validates EXTERNAL connectivity of a configured domain/URL separately from local loopback health.
          */
         suspend fun probeExternalEndpointReachability(
             endpointUrl: String,

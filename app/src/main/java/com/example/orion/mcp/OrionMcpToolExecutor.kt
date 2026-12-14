@@ -20,6 +20,8 @@ import com.example.orion.engines.OrionObservationEngine
 import com.example.orion.engines.OrionUiUnderstandingEngine
 import com.example.orion.engines.OrionVerificationEngine
 import com.example.vision.OrionVisionStateHolder
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -87,6 +89,8 @@ class AndroidMcpToolExecutor(
     ): McpToolResult {
         val autonomy = autonomyLevelProvider()
         return when (toolName) {
+            "search" -> handleSearch(arguments, clientName)
+            "fetch" -> handleFetch(arguments, clientName)
             "observe_screen", "get_screen" -> handleObserveScreen(arguments, clientName)
             "get_accessibility_tree" -> handleGetAccessibilityTree(arguments, clientName)
             "colab_inspect_state" -> handleColabInspect(clientName)
@@ -271,28 +275,185 @@ class AndroidMcpToolExecutor(
     }
 
     override suspend fun readResource(uri: String, clientName: String): Pair<String, String> {
-        return when (uri) {
-            "orion://accessibility/tree" -> {
+        return when {
+            uri == "orion://accessibility/tree" -> {
                 val res = handleGetAccessibilityTree(emptyMap(), clientName)
                 "application/json" to ((res.content.firstOrNull()?.get("text") as? String).orEmpty())
             }
-            "orion://workflow/status" -> {
-                val res = handleGetWorkflowStatus(emptyMap(), clientName)
+            uri == "orion://workflow/status" || uri.startsWith("orion://workflow/") -> {
+                val wfId = uri.removePrefix("orion://workflow/").takeIf { it != "status" }.orEmpty()
+                val res = handleGetWorkflowStatus(mapOf("workflow_id" to wfId), clientName)
                 "application/json" to ((res.content.firstOrNull()?.get("text") as? String).orEmpty())
             }
-            "orion://colab/state" -> {
+            uri == "orion://colab/state" -> {
                 val res = handleColabInspect(clientName)
                 "text/plain" to ((res.content.firstOrNull()?.get("text") as? String).orEmpty())
             }
-            "orion://device/status" -> {
+            uri == "orion://device/status" -> {
                 val res = handleDeviceStatus(clientName)
                 "application/json" to ((res.content.firstOrNull()?.get("text") as? String).orEmpty())
+            }
+            uri.startsWith("orion://app/") -> {
+                val pkg = uri.removePrefix("orion://app/").trim()
+                val installed = queryLaunchableApps(context)
+                val match = installed.firstOrNull { it.packageName.equals(pkg, ignoreCase = true) }
+                val json = """{"package_name":"$pkg","installed":${match != null},"label":"${match?.label ?: pkg}"}"""
+                "application/json" to json
             }
             else -> {
                 val res = handleObserveScreen(mapOf("include_screenshot" to false), clientName)
                 "text/plain" to ((res.content.firstOrNull()?.get("text") as? String).orEmpty())
             }
         }
+    }
+
+    private suspend fun handleSearch(
+        arguments: Map<String, Any?>,
+        clientName: String
+    ): McpToolResult {
+        val query = (arguments["query"] as? String).orEmpty().trim()
+        val lower = query.lowercase()
+        val observed = observationEngine.observeCurrentScreen(requestVisualFrame = false)
+        val installed = queryLaunchableApps(context)
+        val wf = OrionWorkflowRuntimeBus.snapshot.value
+
+        val results = mutableListOf<Map<String, Any>>()
+
+        // 1. Built-in live ORION device context resources
+        val builtInResources = listOf(
+            Triple("orion://screen/live", "Live Android Screen (${observed.activeAppName})", "screen live ocr ui foreground ${observed.activeAppName} ${observed.activePackage}"),
+            Triple("orion://accessibility/tree", "Structured Accessibility UI Tree (${observed.nodes.size} nodes)", "accessibility tree ui nodes buttons coordinates elements"),
+            Triple("orion://device/status", "ORION Device & Permission Readiness Status", "device status permissions accessibility vision autonomy mcp"),
+            Triple("orion://workflow/status", "Active ORION Workflow (${wf.state}: ${wf.goal.ifBlank { "Idle" }})", "workflow status task progress history ${wf.goal} ${wf.workflowId}"),
+            Triple("orion://colab/state", "Google Colab Workspace Inspection", "colab notebook gpu python cuda traceback")
+        )
+        builtInResources.forEach { (id, title, keywords) ->
+            if (lower.isBlank() || keywords.contains(lower, ignoreCase = true) || title.contains(lower, ignoreCase = true)) {
+                results.add(linkedMapOf("id" to id, "title" to title, "url" to id))
+            }
+        }
+
+        // 2. Matching visible non-sensitive UI controls
+        if (!observed.sensitiveAuthDetected) {
+            observed.nodes
+                .filter { it.primaryLabel.isNotBlank() && !it.isPassword }
+                .filter { lower.isBlank() || it.primaryLabel.contains(lower, ignoreCase = true) || it.viewIdResourceName.contains(lower, ignoreCase = true) }
+                .take(8)
+                .forEachIndexed { idx, node ->
+                    val id = "orion://ui/$idx/${Uri.encode(node.primaryLabel.take(40))}"
+                    results.add(
+                        linkedMapOf(
+                            "id" to id,
+                            "title" to "UI Control: ${node.primaryLabel} (${node.className.substringAfterLast('.')})",
+                            "url" to id
+                        )
+                    )
+                }
+        }
+
+        // 3. Matching installed launchable apps
+        installed
+            .filter { lower.isBlank() || it.label.contains(lower, ignoreCase = true) || it.packageName.contains(lower, ignoreCase = true) }
+            .take(10)
+            .forEach { app ->
+                val id = "orion://app/${app.packageName}"
+                results.add(
+                    linkedMapOf(
+                        "id" to id,
+                        "title" to "App: ${app.label} (${app.packageName})",
+                        "url" to id
+                    )
+                )
+            }
+
+        val boundedResults = results.take(20)
+        val moshi = Moshi.Builder().build()
+        val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+        val payload = linkedMapOf<String, Any>("results" to boundedResults)
+        val jsonText = moshi.adapter<Map<String, Any>>(mapType).toJson(payload)
+
+        recordAudit(clientName, "search", "VERIFIED", "Query='${query.take(40)}' -> ${boundedResults.size} items")
+        return McpToolResult(
+            content = listOf(mapOf("type" to "text", "text" to jsonText)),
+            isError = false,
+            structuredContent = payload
+        )
+    }
+
+    private suspend fun handleFetch(
+        arguments: Map<String, Any?>,
+        clientName: String
+    ): McpToolResult {
+        val rawId = (arguments["id"] as? String).orEmpty().trim()
+        if (rawId.isBlank()) {
+            return errorResult(clientName, "fetch", "Missing required parameter 'id'.")
+        }
+
+        val (title, text, metadata) = when {
+            rawId == "orion://screen/live" -> {
+                val res = handleObserveScreen(mapOf("include_screenshot" to false), clientName)
+                Triple("Live Android Screen", (res.content.firstOrNull()?.get("text") as? String).orEmpty(), mapOf("kind" to "screen_observation"))
+            }
+            rawId == "orion://accessibility/tree" -> {
+                val res = handleGetAccessibilityTree(emptyMap(), clientName)
+                Triple("Structured Accessibility UI Tree", (res.content.firstOrNull()?.get("text") as? String).orEmpty(), mapOf("kind" to "accessibility_tree"))
+            }
+            rawId == "orion://device/status" -> {
+                val res = handleDeviceStatus(clientName)
+                Triple("ORION Device Status", (res.content.firstOrNull()?.get("text") as? String).orEmpty(), mapOf("kind" to "device_status"))
+            }
+            rawId == "orion://workflow/status" || rawId.startsWith("orion://workflow/") -> {
+                val wfId = rawId.removePrefix("orion://workflow/").takeIf { it != "status" }.orEmpty()
+                val res = handleGetWorkflowStatus(mapOf("workflow_id" to wfId), clientName)
+                Triple("ORION Workflow Status", (res.content.firstOrNull()?.get("text") as? String).orEmpty(), mapOf("kind" to "workflow_status"))
+            }
+            rawId == "orion://colab/state" -> {
+                val res = handleColabInspect(clientName)
+                Triple("Google Colab Workspace", (res.content.firstOrNull()?.get("text") as? String).orEmpty(), mapOf("kind" to "colab_state"))
+            }
+            rawId.startsWith("orion://app/") -> {
+                val pkg = rawId.removePrefix("orion://app/").trim()
+                val match = queryLaunchableApps(context).firstOrNull { it.packageName.equals(pkg, ignoreCase = true) }
+                val body = if (match != null) {
+                    "Installed Android App: ${match.label} (${match.packageName}). Call open_app(app=\"${match.packageName}\") to launch."
+                } else {
+                    "Package '$pkg' is not currently found among launchable apps on this Android device."
+                }
+                Triple("Android App: ${match?.label ?: pkg}", body, mapOf("kind" to "installed_app", "package_name" to pkg))
+            }
+            rawId.startsWith("orion://ui/") -> {
+                val decodedLabel = Uri.decode(rawId.substringAfterLast('/'))
+                val observed = observationEngine.observeCurrentScreen(requestVisualFrame = false)
+                val node = observed.nodes.firstOrNull { !it.isPassword && it.primaryLabel.equals(decodedLabel, ignoreCase = true) }
+                val body = if (node != null && !observed.sensitiveAuthDetected) {
+                    "UI Control '${node.primaryLabel}' (${node.className}) in ${observed.activeAppName} | resourceId=${node.viewIdResourceName} | clickable=${node.isClickable} | editable=${node.isEditable} | bounds=[${node.boundsLeft},${node.boundsTop},${node.boundsRight},${node.boundsBottom}]"
+                } else {
+                    "UI control '$decodedLabel' is no longer visible or screen is currently protected."
+                }
+                Triple("UI Control: $decodedLabel", body, mapOf("kind" to "ui_control", "app" to observed.activeAppName))
+            }
+            else -> {
+                return errorResult(clientName, "fetch", "Unknown ORION item id '$rawId'. Call `search` first to obtain a valid orion:// id.")
+            }
+        }
+
+        val payload = linkedMapOf<String, Any>(
+            "id" to rawId,
+            "title" to title,
+            "text" to text,
+            "url" to rawId,
+            "metadata" to metadata
+        )
+        val moshi = Moshi.Builder().build()
+        val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+        val jsonText = moshi.adapter<Map<String, Any>>(mapType).toJson(payload)
+
+        recordAudit(clientName, "fetch", "VERIFIED", "Fetched $rawId")
+        return McpToolResult(
+            content = listOf(mapOf("type" to "text", "text" to jsonText)),
+            isError = false,
+            structuredContent = payload
+        )
     }
 
     private suspend fun awaitHumanApproval(

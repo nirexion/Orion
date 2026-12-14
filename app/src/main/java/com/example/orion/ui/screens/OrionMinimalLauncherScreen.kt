@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
@@ -111,6 +112,7 @@ fun OrionMinimalLauncherScreen(
     onOpenSettingsSheet: () -> Unit,
     onOpenAuditSheet: () -> Unit,
     onOpenAppPickerSheet: () -> Unit,
+    onOpenInspectorSheet: () -> Unit = {},
     onOpenConnectorSheet: (AiConnectorTarget) -> Unit
 ) {
     val context = LocalContext.current
@@ -747,21 +749,20 @@ fun OrionMinimalLauncherScreen(
                                 modifier = Modifier.testTag("active_mcp_endpoint_url")
                             )
                             Text(
-                                text = "Bearer Token: $maskedToken",
+                                text = "Auth: OAuth 2.1 (PKCE S256) + Bearer ($maskedToken)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = OrionTextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (!mcpState.isPublicHttpsTunnel) {
-                                Text(
-                                    text = "Listening locally on :${mcpState.port}/mcp • Paste a public https:// tunnel URL for cloud ChatGPT/Claude/Gemini",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = OrionTextMuted,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = "ORION Endpoints: /mcp • /.well-known/oauth-protected-resource • :${mcpState.port}" +
+                                    if (mcpState.oauthActiveTokensCount > 0) " • ${mcpState.oauthActiveTokensCount} OAuth active" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OrionTextMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
@@ -901,11 +902,36 @@ fun OrionMinimalLauncherScreen(
                         }
                     }
 
+                    OutlinedButton(
+                        onClick = onOpenInspectorSheet,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, OrionPrimaryCyan.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_mcp_inspector_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Terminal,
+                            contentDescription = null,
+                            tint = OrionPrimaryCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Open Live MCP Inspector & Wire Console",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = OrionPrimaryCyan
+                        )
+                    }
+
                     if (!selfTestResult.isNullOrBlank()) {
                         Text(
                             text = selfTestResult.orEmpty(),
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (selfTestResult.orEmpty().startsWith("Live MCP")) {
+                            color = if (selfTestResult.orEmpty().startsWith("All ") ||
+                                selfTestResult.orEmpty().startsWith("Local Loopback OK")
+                            ) {
                                 OrionStatusVerified
                             } else {
                                 OrionStatusWarning
