@@ -60,6 +60,8 @@ data class OrionUserPreferences(
     val mcpScopeMode: String = "ENTIRE_SCREEN", // "ENTIRE_SCREEN" or "SELECTED_APP"
     val mcpTargetAppPackage: String = "",
     val mcpTargetAppLabel: String = "",
+    val peerAiMcpServerName: String = "External AI MCP Server",
+    val peerAiMcpServerUrl: String = "",
     // Universal Automation Platform: Autonomy, Privacy Consent, Theme & Independent SPIKE LLM
     val autonomyLevel: Int = 2, // 0..4
     val allowExternalScreenTransmission: Boolean = false,
@@ -103,6 +105,8 @@ class OrionPreferencesStore(private val context: Context) {
         val MCP_SCOPE_MODE = stringPreferencesKey("mcp_scope_mode")
         val MCP_TARGET_APP_PACKAGE = stringPreferencesKey("mcp_target_app_package")
         val MCP_TARGET_APP_LABEL = stringPreferencesKey("mcp_target_app_label")
+        val PEER_AI_MCP_SERVER_NAME = stringPreferencesKey("peer_ai_mcp_server_name")
+        val PEER_AI_MCP_SERVER_URL = stringPreferencesKey("peer_ai_mcp_server_url")
         val AUTONOMY_LEVEL = intPreferencesKey("autonomy_level")
         val ALLOW_EXTERNAL_SCREEN_TRANSMISSION = booleanPreferencesKey("allow_external_screen_transmission")
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -149,6 +153,8 @@ class OrionPreferencesStore(private val context: Context) {
             mcpScopeMode = prefs[Keys.MCP_SCOPE_MODE] ?: "ENTIRE_SCREEN",
             mcpTargetAppPackage = prefs[Keys.MCP_TARGET_APP_PACKAGE] ?: "",
             mcpTargetAppLabel = prefs[Keys.MCP_TARGET_APP_LABEL] ?: "",
+            peerAiMcpServerName = prefs[Keys.PEER_AI_MCP_SERVER_NAME] ?: "External AI MCP Server",
+            peerAiMcpServerUrl = prefs[Keys.PEER_AI_MCP_SERVER_URL] ?: "",
             autonomyLevel = (prefs[Keys.AUTONOMY_LEVEL] ?: 2).coerceIn(0, 4),
             allowExternalScreenTransmission = prefs[Keys.ALLOW_EXTERNAL_SCREEN_TRANSMISSION] ?: false,
             themeMode = prefs[Keys.THEME_MODE] ?: "DARK",
@@ -309,6 +315,13 @@ class OrionPreferencesStore(private val context: Context) {
             prefs[Keys.MCP_SCOPE_MODE] = normalized
             prefs[Keys.MCP_TARGET_APP_PACKAGE] = if (normalized == "SELECTED_APP") targetAppPackage.trim() else ""
             prefs[Keys.MCP_TARGET_APP_LABEL] = if (normalized == "SELECTED_APP") targetAppLabel.trim() else ""
+        }
+    }
+
+    suspend fun setPeerAiMcpServer(serverName: String, serverUrl: String) {
+        context.orionDataStore.edit { prefs ->
+            prefs[Keys.PEER_AI_MCP_SERVER_NAME] = serverName.trim().ifBlank { "External AI MCP Server" }
+            prefs[Keys.PEER_AI_MCP_SERVER_URL] = serverUrl.trim()
         }
     }
 

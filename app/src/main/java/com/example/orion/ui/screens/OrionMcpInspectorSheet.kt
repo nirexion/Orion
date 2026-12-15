@@ -89,6 +89,8 @@ private val INSPECTOR_PRESETS = listOf(
     InspectorPreset("get_accessibility_tree", false, "get_accessibility_tree", """{"interactive_only":true,"max_nodes":25}"""),
     InspectorPreset("get_installed_apps", false, "get_installed_apps", """{"filter":""}"""),
     InspectorPreset("get_workflow_status", false, "get_workflow_status", """{}"""),
+    InspectorPreset("execute_autonomous_workflow_plan", false, "execute_autonomous_workflow_plan", """{"workflow_name":"Inspect & Verify","goal":"Inspect local Android state","steps":[{"tool":"get_device_status","arguments":{}},{"tool":"observe_screen","arguments":{"include_screenshot":false}}]}"""),
+    InspectorPreset("get_peer_ai_mcp_status", false, "get_peer_ai_mcp_status", """{}"""),
     InspectorPreset("prompts/list", true, "prompts/list", """{}"""),
     InspectorPreset("resources/list", true, "resources/list", """{}""")
 )
@@ -111,10 +113,19 @@ fun OrionMcpInspectorBottomSheet(
     val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
     val inspectorResult by viewModel.inspectorResult.collectAsStateWithLifecycle()
     val isRunningInspectorCall by viewModel.isRunningInspectorCall.collectAsStateWithLifecycle()
+    val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
+    val peerAiState by viewModel.peerAiMcpState.collectAsStateWithLifecycle()
+    val isConnectingPeerAi by viewModel.isConnectingPeerAiMcp.collectAsStateWithLifecycle()
+    val peerAiCallResult by viewModel.peerAiCallResult.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedPreset by remember { mutableStateOf(INSPECTOR_PRESETS.first()) }
     var argsJson by remember { mutableStateOf(INSPECTOR_PRESETS.first().defaultJson) }
+    var peerServerNameInput by remember(prefs.peerAiMcpServerName) { mutableStateOf(prefs.peerAiMcpServerName) }
+    var peerServerUrlInput by remember(prefs.peerAiMcpServerUrl) { mutableStateOf(prefs.peerAiMcpServerUrl) }
+    var peerBearerTokenInput by remember { mutableStateOf("") }
+    var peerToolNameInput by remember { mutableStateOf("") }
+    var peerToolArgsInput by remember { mutableStateOf("{}") }
 
     fun copyText(label: String, value: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -221,13 +232,16 @@ fun OrionMcpInspectorBottomSheet(
 
             // Inspector Mode Switcher
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
                     0 to "Conformance",
                     1 to "Tool Runner",
-                    2 to "Wire Log (${mcpState.recentWireLogs.size})"
+                    2 to "Wire (${mcpState.recentWireLogs.size})",
+                    3 to "Peer AI"
                 ).forEach { (idx, label) ->
                     FilterChip(
                         selected = selectedTab == idx,
@@ -238,9 +252,7 @@ fun OrionMcpInspectorBottomSheet(
                             selectedLabelColor = OrionPrimaryCyan,
                             labelColor = OrionTextSecondary
                         ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("inspector_tab_$idx")
+                        modifier = Modifier.testTag("inspector_tab_$idx")
                     )
                 }
             }
@@ -537,7 +549,7 @@ fun OrionMcpInspectorBottomSheet(
                     }
                 }
 
-                else -> {
+                2 -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -578,6 +590,200 @@ fun OrionMcpInspectorBottomSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             mcpState.recentWireLogs.take(20).forEach { entry ->
                                 WireLogEntryCard(entry)
+                            }
+                        }
+                    }
+                }
+
+                3 -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = OrionElevatedSurface,
+                        border = BorderStroke(1.dp, OrionGlassBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Peer AI MCP Server Bridge",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = OrionPrimaryCyan
+                                )
+                                Text(
+                                    text = peerAiState.status.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when (peerAiState.status) {
+                                        com.example.orion.mcp.PeerAiMcpStatus.CONNECTED -> OrionStatusVerified
+                                        com.example.orion.mcp.PeerAiMcpStatus.ERROR -> OrionStatusError
+                                        else -> OrionStatusWarning
+                                    }
+                                )
+                            }
+                            Text(
+                                text = peerAiState.lastMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OrionTextSecondary
+                            )
+                            OutlinedTextField(
+                                value = peerServerNameInput,
+                                onValueChange = { peerServerNameInput = it },
+                                label = { Text("Peer AI Server Name") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("peer_ai_name_input"),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = OrionPrimaryCyan,
+                                    unfocusedBorderColor = OrionGlassBorder,
+                                    focusedTextColor = OrionTextPrimary,
+                                    unfocusedTextColor = OrionTextPrimary
+                                )
+                            )
+                            OutlinedTextField(
+                                value = peerServerUrlInput,
+                                onValueChange = { peerServerUrlInput = it },
+                                label = { Text("Peer AI MCP Server URL") },
+                                placeholder = { Text("https://ai-orchestrator.example.com/mcp") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("peer_ai_url_input"),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = OrionPrimaryCyan,
+                                    unfocusedBorderColor = OrionGlassBorder,
+                                    focusedTextColor = OrionTextPrimary,
+                                    unfocusedTextColor = OrionTextPrimary
+                                )
+                            )
+                            OutlinedTextField(
+                                value = peerBearerTokenInput,
+                                onValueChange = { peerBearerTokenInput = it },
+                                label = { Text("Peer Bearer Token (Optional, Keystore Encrypted)") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("peer_ai_token_input"),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = OrionPrimaryCyan,
+                                    unfocusedBorderColor = OrionGlassBorder,
+                                    focusedTextColor = OrionTextPrimary,
+                                    unfocusedTextColor = OrionTextPrimary
+                                )
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        viewModel.connectPeerAiMcpServer(
+                                            serverName = peerServerNameInput,
+                                            serverUrl = peerServerUrlInput,
+                                            bearerTokenInput = peerBearerTokenInput.takeIf { it.isNotBlank() }
+                                        )
+                                    },
+                                    enabled = !isConnectingPeerAi,
+                                    colors = ButtonDefaults.buttonColors(containerColor = OrionElectricBlue),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("peer_ai_connect_button")
+                                ) {
+                                    if (isConnectingPeerAi) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            color = OrionTextPrimary,
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text("Connect & Discover")
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.disconnectPeerAiMcpServer() },
+                                    border = BorderStroke(1.dp, OrionGlassBorder),
+                                    modifier = Modifier.testTag("peer_ai_disconnect_button")
+                                ) {
+                                    Text("Reset", color = OrionTextSecondary)
+                                }
+                            }
+
+                            if (peerAiState.discoveredTools.isNotEmpty()) {
+                                Text(
+                                    text = "Discovered AI Server Tools (${peerAiState.discoveredTools.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = OrionStatusVerified
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    peerAiState.discoveredTools.forEach { tool ->
+                                        FilterChip(
+                                            selected = peerToolNameInput == tool.name,
+                                            onClick = { peerToolNameInput = tool.name },
+                                            label = { Text(tool.name, maxLines = 1) }
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = peerToolArgsInput,
+                                    onValueChange = { peerToolArgsInput = it },
+                                    label = { Text("Remote AI Tool Arguments (JSON)") },
+                                    minLines = 2,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("peer_ai_tool_args_input"),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = OrionPrimaryCyan,
+                                        unfocusedBorderColor = OrionGlassBorder,
+                                        focusedTextColor = OrionTextPrimary,
+                                        unfocusedTextColor = OrionTextPrimary
+                                    )
+                                )
+                                Button(
+                                    onClick = {
+                                        val chosen = peerToolNameInput.ifBlank {
+                                            peerAiState.discoveredTools.first().name
+                                        }
+                                        viewModel.invokePeerAiMcpTool(chosen, peerToolArgsInput)
+                                    },
+                                    enabled = !isConnectingPeerAi,
+                                    colors = ButtonDefaults.buttonColors(containerColor = OrionPrimaryCyan),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("peer_ai_invoke_button")
+                                ) {
+                                    Text("Invoke Peer AI Tool", color = OrionSecondaryBackground)
+                                }
+                            }
+
+                            peerAiCallResult?.let { outcome ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = OrionSecondaryBackground,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (outcome.ok) OrionStatusVerified.copy(alpha = 0.5f) else OrionStatusError.copy(alpha = 0.5f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "${outcome.toolName} (${outcome.latencyMs}ms)\n${outcome.responseText.ifBlank { outcome.error.orEmpty() }}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (outcome.ok) OrionTextPrimary else OrionStatusError,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
                             }
                         }
                     }

@@ -1011,6 +1011,52 @@ class OrionMcpProtocolEngine(
                 required = emptyList(),
                 readOnly = true,
                 destructive = false
+            ),
+            toolSpec(
+                name = "execute_autonomous_workflow_plan",
+                description = "Execute an autonomous multi-step workflow plan dispatched by an external AI MCP server on the local Android system with real Accessibility/Vision verification, Autonomy Level enforcement, and live progress telemetry.",
+                properties = mapOf(
+                    "workflow_name" to mapOf("type" to "string", "description" to "Human-readable name of this autonomous workflow."),
+                    "goal" to mapOf("type" to "string", "description" to "Overall objective of the autonomous Android workflow."),
+                    "steps" to mapOf(
+                        "type" to "array",
+                        "description" to "Ordered list of local Android MCP steps to execute autonomously. Each item has 'tool' (e.g., open_app, observe_screen, get_accessibility_tree, tap_element, type_text, swipe_or_scroll, open_url, press_back, navigate_device, wait), 'arguments' (object), and optional 'delay_ms' (integer).",
+                        "items" to mapOf(
+                            "type" to "object",
+                            "properties" to mapOf(
+                                "tool" to mapOf("type" to "string"),
+                                "arguments" to mapOf("type" to "object"),
+                                "delay_ms" to mapOf("type" to "integer")
+                            ),
+                            "required" to listOf("tool")
+                        )
+                    ),
+                    "stop_on_error" to mapOf("type" to "boolean", "description" to "Halt immediately if any step fails verification (default true).")
+                ),
+                required = listOf("goal", "steps"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "communicate_with_peer_ai_mcp",
+                description = "Send a live MCP 2025-06-18 JSON-RPC request from ORION MCP Server to a connected external AI MCP Server (handshake/discover tools or invoke a remote AI tool) for bidirectional AI-to-ORION workflow orchestration.",
+                properties = mapOf(
+                    "server_url" to mapOf("type" to "string", "description" to "Optional Peer AI MCP Server URL (defaults to the Peer AI MCP Server configured in ORION)."),
+                    "action" to mapOf("type" to "string", "enum" to listOf("discover", "call_tool"), "description" to "Either 'discover' (initialize + tools/list) or 'call_tool' (tools/call)."),
+                    "tool_name" to mapOf("type" to "string", "description" to "Remote AI MCP tool name when action='call_tool'."),
+                    "arguments" to mapOf("type" to "object", "description" to "JSON arguments object for the remote AI MCP tool.")
+                ),
+                required = listOf("action"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "get_peer_ai_mcp_status",
+                description = "Inspect the connected external Peer AI MCP Server status, protocol version, discovered remote AI tools, and last exchange latency.",
+                properties = emptyMap(),
+                required = emptyList(),
+                readOnly = true,
+                destructive = false
             )
         )
 

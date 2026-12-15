@@ -24,6 +24,9 @@ jobs:
       - name: Run Gateway Automated Tests & Syntax Checks
         run: |
           node --test orion-cloud-gateway/node/server.test.mjs
+          node --test orion-cloud-gateway/ai-orchestrator/server.test.mjs
+          node --check orion-cloud-gateway/shared/mcp-edge-core.mjs
+          node --check orion-cloud-gateway/shared/web-app-html.mjs
           node --check orion-cloud-gateway/cloudflare/worker.js
 
       - name: Deploy to Cloudflare Workers (Free Plan SQLite Durable Object)

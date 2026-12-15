@@ -175,6 +175,16 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     private val _inspectorResult = MutableStateFlow<McpInspectorCallResult?>(null)
     val inspectorResult: StateFlow<McpInspectorCallResult?> = _inspectorResult.asStateFlow()
 
+    private val peerAiMcpBridge = com.example.orion.mcp.OrionPeerAiMcpBridge()
+    val peerAiMcpState: StateFlow<com.example.orion.mcp.PeerAiMcpRuntimeState> =
+        com.example.orion.mcp.OrionPeerAiMcpStateBus.state
+
+    private val _isConnectingPeerAiMcp = MutableStateFlow(false)
+    val isConnectingPeerAiMcp: StateFlow<Boolean> = _isConnectingPeerAiMcp.asStateFlow()
+
+    private val _peerAiCallResult = MutableStateFlow<com.example.orion.mcp.PeerMcpCallOutcome?>(null)
+    val peerAiCallResult: StateFlow<com.example.orion.mcp.PeerMcpCallOutcome?> = _peerAiCallResult.asStateFlow()
+
     private val _isProbingExternalConnectivity = MutableStateFlow(false)
     val isProbingExternalConnectivity: StateFlow<Boolean> = _isProbingExternalConnectivity.asStateFlow()
 
@@ -611,6 +621,79 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         val cleanArgs = argumentsJson.trim().ifEmpty { "{}" }
         val paramsJson = """{"name":"$toolName","arguments":$cleanArgs}"""
         executeLiveInspectorRpc("tools/call", paramsJson)
+    }
+
+    fun connectPeerAiMcpServer(serverName: String, serverUrl: String, bearerTokenInput: String?) {
+        val normalized = com.example.orion.mcp.OrionPeerAiMcpBridge.normalizePeerMcpUrl(serverUrl)
+        if (normalized == null) {
+            _toastBanner.value = "Enter a valid http:// or https:// AI MCP Server URL."
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isConnectingPeerAiMcp.value = true
+            prefsStore.setPeerAiMcpServer(serverName, normalized)
+            if (bearerTokenInput != null && bearerTokenInput.isNotBlank()) {
+                credentialVault.saveApiKey(
+                    com.example.orion.mcp.OrionPeerAiMcpBridge.VAULT_PEER_AI_MCP_TOKEN_KEY,
+                    bearerTokenInput.trim()
+                )
+            }
+            val token = credentialVault.getApiKey(
+                com.example.orion.mcp.OrionPeerAiMcpBridge.VAULT_PEER_AI_MCP_TOKEN_KEY
+            ).orEmpty()
+            val res = peerAiMcpBridge.connectAndDiscover(
+                rawServerUrl = normalized,
+                serverLabel = serverName.ifBlank { "External AI MCP Server" },
+                bearerToken = token
+            )
+            _isConnectingPeerAiMcp.value = false
+            res.fold(
+                onSuccess = { st -> _toastBanner.value = st.lastMessage },
+                onFailure = { err -> _toastBanner.value = err.localizedMessage ?: "Peer AI MCP handshake failed." }
+            )
+        }
+    }
+
+    fun invokePeerAiMcpTool(toolName: String, argumentsJson: String = "{}") {
+        val url = peerAiMcpState.value.serverUrl.ifBlank { userPreferences.value.peerAiMcpServerUrl }
+        if (url.isBlank()) {
+            _toastBanner.value = "Connect a Peer AI MCP Server first."
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isConnectingPeerAiMcp.value = true
+            val token = credentialVault.getApiKey(
+                com.example.orion.mcp.OrionPeerAiMcpBridge.VAULT_PEER_AI_MCP_TOKEN_KEY
+            ).orEmpty()
+            val moshi = com.squareup.moshi.Moshi.Builder().build()
+            val mapType = com.squareup.moshi.Types.newParameterizedType(
+                Map::class.java,
+                String::class.java,
+                Any::class.java
+            )
+            val parsedArgs = runCatching {
+                moshi.adapter<Map<String, Any?>>(mapType).fromJson(argumentsJson.trim().ifEmpty { "{}" })
+            }.getOrNull().orEmpty()
+            val outcome = peerAiMcpBridge.callPeerTool(
+                rawServerUrl = url,
+                toolName = toolName,
+                arguments = parsedArgs,
+                bearerToken = token
+            )
+            _peerAiCallResult.value = outcome
+            _isConnectingPeerAiMcp.value = false
+            _toastBanner.value = if (outcome.ok) {
+                "Peer AI MCP '$toolName' succeeded (${outcome.latencyMs}ms)."
+            } else {
+                outcome.error ?: "Peer AI MCP tool failed."
+            }
+        }
+    }
+
+    fun disconnectPeerAiMcpServer() {
+        com.example.orion.mcp.OrionPeerAiMcpStateBus.reset()
+        _peerAiCallResult.value = null
+        _toastBanner.value = "Disconnected from Peer AI MCP Server."
     }
 
     fun buildConnectorConfigJson(target: AiConnectorTarget): String {

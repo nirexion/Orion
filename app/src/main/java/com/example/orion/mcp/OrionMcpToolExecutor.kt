@@ -57,6 +57,10 @@ class AndroidMcpToolExecutor(
     private val validator = OrionActionValidator()
     private val actionEngine = OrionActionEngine(context)
     private val verificationEngine = OrionVerificationEngine()
+    private val peerAiBridge = OrionPeerAiMcpBridge()
+    private val autonomousWorkflowRunner = OrionAutonomousMcpWorkflowRunner { stepTool, stepArgs, caller ->
+        dispatchTool(stepTool, stepArgs, caller)
+    }
 
     override suspend fun executeTool(
         toolName: String,
@@ -98,6 +102,19 @@ class AndroidMcpToolExecutor(
             "get_installed_apps", "list_installed_apps" -> handleListInstalledApps(arguments, clientName)
             "get_workflow_status" -> handleGetWorkflowStatus(arguments, clientName)
             "execute_workflow" -> handleExecuteWorkflow(arguments, clientName, autonomy)
+            "execute_autonomous_workflow_plan" -> autonomousWorkflowRunner.runPlan(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                awaitApproval = { reason, summary ->
+                    awaitHumanApproval(clientName, "execute_autonomous_workflow_plan", reason, summary)
+                },
+                recordAudit = { status, summary ->
+                    recordAudit(clientName, "execute_autonomous_workflow_plan", status, summary)
+                }
+            )
+            "communicate_with_peer_ai_mcp" -> handleCommunicateWithPeerAiMcp(arguments, clientName)
+            "get_peer_ai_mcp_status" -> handleGetPeerAiMcpStatus(clientName)
             "stop_workflow" -> handleStopWorkflow(arguments, clientName)
             "tap_element", "tap" -> {
                 val label = listOf("target_text", "text", "label")
@@ -625,6 +642,94 @@ class AndroidMcpToolExecutor(
         return McpToolResult(
             content = listOf(mapOf("type" to "text", "text" to snapshot.toStatusJson())),
             isError = false
+        )
+    }
+
+    private suspend fun handleCommunicateWithPeerAiMcp(
+        arguments: Map<String, Any?>,
+        clientName: String
+    ): McpToolResult {
+        val action = (arguments["action"] as? String).orEmpty().lowercase().trim().ifBlank { "discover" }
+        val configuredState = OrionPeerAiMcpStateBus.state.value
+        val targetUrl = (arguments["server_url"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: configuredState.serverUrl
+        if (targetUrl.isBlank()) {
+            return errorResult(
+                clientName,
+                "communicate_with_peer_ai_mcp",
+                "No Peer AI MCP Server URL configured. Pass 'server_url' or configure a Peer AI MCP Server in ORION."
+            )
+        }
+        val vaultToken = runCatching {
+            com.example.orion.core.OrionSecureCredentialVault(context)
+                .getApiKey(OrionPeerAiMcpBridge.VAULT_PEER_AI_MCP_TOKEN_KEY)
+                .orEmpty()
+        }.getOrDefault("")
+
+        return when (action) {
+            "discover" -> {
+                val res = peerAiBridge.connectAndDiscover(
+                    rawServerUrl = targetUrl,
+                    serverLabel = configuredState.serverName,
+                    bearerToken = vaultToken
+                )
+                res.fold(
+                    onSuccess = { st ->
+                        val toolsText = st.discoveredTools.joinToString("\n") { "- ${it.name}: ${it.description}" }
+                            .ifBlank { "(No tools listed)" }
+                        val summary = "Connected to ${st.remoteServerInfo} (${st.protocolVersion}) at ${st.serverUrl}\nDiscovered Tools (${st.discoveredTools.size}):\n$toolsText"
+                        recordAudit(clientName, "communicate_with_peer_ai_mcp", "VERIFIED", "Discovered ${st.discoveredTools.size} peer tools")
+                        McpToolResult(content = listOf(mapOf("type" to "text", "text" to summary)), isError = false)
+                    },
+                    onFailure = { err ->
+                        errorResult(clientName, "communicate_with_peer_ai_mcp", err.localizedMessage ?: "Peer AI MCP discovery failed.")
+                    }
+                )
+            }
+            "call_tool" -> {
+                val toolName = (arguments["tool_name"] as? String).orEmpty().trim()
+                if (toolName.isBlank()) {
+                    return errorResult(clientName, "communicate_with_peer_ai_mcp", "Missing required parameter 'tool_name' for action='call_tool'.")
+                }
+                @Suppress("UNCHECKED_CAST")
+                val toolArgs = arguments["arguments"] as? Map<String, Any?> ?: emptyMap()
+                val outcome = peerAiBridge.callPeerTool(
+                    rawServerUrl = targetUrl,
+                    toolName = toolName,
+                    arguments = toolArgs,
+                    bearerToken = vaultToken
+                )
+                if (outcome.ok) {
+                    recordAudit(clientName, "communicate_with_peer_ai_mcp", "VERIFIED", "Peer tool $toolName (${outcome.latencyMs}ms)")
+                    McpToolResult(content = listOf(mapOf("type" to "text", "text" to outcome.responseText)), isError = false)
+                } else {
+                    errorResult(clientName, "communicate_with_peer_ai_mcp", outcome.error ?: "Peer tool '$toolName' failed (HTTP ${outcome.httpStatus}).")
+                }
+            }
+            else -> errorResult(clientName, "communicate_with_peer_ai_mcp", "Unsupported action '$action'. Use 'discover' or 'call_tool'.")
+        }
+    }
+
+    private fun handleGetPeerAiMcpStatus(clientName: String): McpToolResult {
+        val st = OrionPeerAiMcpStateBus.state.value
+        val moshi = Moshi.Builder().build()
+        val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+        val payload = linkedMapOf<String, Any>(
+            "server_name" to st.serverName,
+            "server_url" to st.serverUrl,
+            "status" to st.status.name,
+            "protocol_version" to st.protocolVersion,
+            "remote_server_info" to st.remoteServerInfo,
+            "discovered_tools" to st.discoveredTools.map { mapOf("name" to it.name, "description" to it.description) },
+            "last_message" to st.lastMessage,
+            "last_exchange_ms" to st.lastExchangeMs
+        )
+        val json = moshi.adapter<Map<String, Any>>(mapType).toJson(payload)
+        recordAudit(clientName, "get_peer_ai_mcp_status", "VERIFIED", "${st.status.name} (${st.discoveredTools.size} tools)")
+        return McpToolResult(
+            content = listOf(mapOf("type" to "text", "text" to json)),
+            isError = false,
+            structuredContent = payload
         )
     }
 

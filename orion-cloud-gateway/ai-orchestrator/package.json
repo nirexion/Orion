@@ -1,0 +1,14 @@
+{
+  "name": "orion-ai-orchestrator-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AI MCP Server that communicates directly with ORION Android MCP Server to execute autonomous workflows on the local Android system.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test server.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
