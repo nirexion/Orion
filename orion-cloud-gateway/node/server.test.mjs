@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import crypto from "node:crypto";
 import { createOrionGatewayServer } from "./server.mjs";
+import { sha256Base64Url } from "../shared/mcp-edge-core.mjs";
 
 function encodeMaskedClientTextFrame(text) {
   const payload = Buffer.from(text, "utf8");
@@ -39,7 +40,7 @@ function decodeServerTextFrame(buf) {
   return buf.subarray(offset, offset + len).toString("utf8");
 }
 
-test("ORION Node Public Gateway serves offline website, enforces bridge secret, and forwards live HTTP over WebSocket", async () => {
+test("ORION Web App serves interactive MCP Registration UI, OAuth 2.1 PKCE, Cloud MCP, and Android WebSocket Bridge", async () => {
   const secret = "test_gateway_secret_12345";
   const server = createOrionGatewayServer({ bridgeSecret: secret });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -47,18 +48,146 @@ test("ORION Node Public Gateway serves offline website, enforces bridge secret, 
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    // 1. Offline website returns HTTP 200 HTML with CSP
-    const offlineSite = await fetch(`${baseUrl}/`);
-    assert.equal(offlineSite.status, 200);
-    assert.ok(offlineSite.headers.get("content-security-policy")?.includes("frame-ancestors 'none'"));
-    const offlineHtml = await offlineSite.text();
-    assert.ok(offlineHtml.includes("ORION ANDROID MCP GATEWAY"));
+    // 1. Web App UI returns HTTP 200 HTML with CSP and MCP Registration Hub
+    const webRes = await fetch(`${baseUrl}/`);
+    assert.equal(webRes.status, 200);
+    assert.ok(webRes.headers.get("content-security-policy")?.includes("frame-ancestors 'none'"));
+    const webHtml = await webRes.text();
+    assert.ok(webHtml.includes("ORION WEB &amp; MCP HUB"));
+    assert.ok(webHtml.includes("Register New MCP Client"));
 
-    // 2. Offline /mcp returns 503
-    const offlineMcp = await fetch(`${baseUrl}/mcp`, { method: "POST", body: "{}" });
-    assert.equal(offlineMcp.status, 503);
+    // 2. OAuth 2.1 Discovery Metadata (RFC 9728 + RFC 8414)
+    const prRes = await fetch(`${baseUrl}/.well-known/oauth-protected-resource`);
+    assert.equal(prRes.status, 200);
+    const prJson = await prRes.json();
+    assert.equal(prJson.resource, `${baseUrl}/mcp`);
 
-    // 3. Reject wrong bridge secret with 401
+    const asRes = await fetch(`${baseUrl}/.well-known/oauth-authorization-server`);
+    assert.equal(asRes.status, 200);
+    const asJson = await asRes.json();
+    assert.equal(asJson.registration_endpoint, `${baseUrl}/oauth/register`);
+    assert.deepEqual(asJson.code_challenge_methods_supported, ["S256"]);
+
+    // 3. Unauthenticated /mcp returns 401 with WWW-Authenticate discovery header
+    const unauthMcp = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    });
+    assert.equal(unauthMcp.status, 401);
+    assert.ok(unauthMcp.headers.get("www-authenticate")?.includes("resource_metadata="));
+
+    // 4. RFC 7591 Dynamic Client Registration (Claude callback)
+    const regRes = await fetch(`${baseUrl}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Claude Android Test",
+        redirect_uris: ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"],
+        token_endpoint_auth_method: "none",
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const regJson = await regRes.json();
+    assert.ok(regJson.client_id.startsWith("orion_client_"));
+
+    // 5. Admin /api/mcp/clients requires secret and returns registered client
+    const unauthClients = await fetch(`${baseUrl}/api/mcp/clients`);
+    assert.equal(unauthClients.status, 401);
+
+    const authClients = await fetch(`${baseUrl}/api/mcp/clients`, {
+      headers: { "X-Orion-Bridge-Secret": secret },
+    });
+    assert.equal(authClients.status, 200);
+    const clientsJson = await authClients.json();
+    assert.equal(clientsJson.clients.length, 1);
+    assert.equal(clientsJson.clients[0].client_id, regJson.client_id);
+
+    // 6. Full OAuth 2.1 + PKCE S256 authorization flow -> Bearer access token -> Cloud MCP calls
+    const codeVerifier = "a".repeat(64);
+    const codeChallenge = await sha256Base64Url(codeVerifier);
+    const authPageRes = await fetch(
+      `${baseUrl}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(regJson.client_id)}&redirect_uri=${encodeURIComponent("https://claude.com/api/mcp/auth_callback")}&state=xyz123&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256`
+    );
+    assert.equal(authPageRes.status, 200);
+    const authHtml = await authPageRes.text();
+    const nonceMatch = authHtml.match(/name="form_nonce" value="([^"]+)"/);
+    assert.ok(nonceMatch, "Expected CSRF form_nonce in consent page");
+
+    const approveRes = await fetch(`${baseUrl}/oauth/authorize`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        form_nonce: nonceMatch[1],
+        bridge_secret: secret,
+        action: "approve",
+      }).toString(),
+    });
+    assert.equal(approveRes.status, 302);
+    const redirectLocation = new URL(approveRes.headers.get("location"));
+    assert.equal(redirectLocation.searchParams.get("state"), "xyz123");
+    const authCode = redirectLocation.searchParams.get("code");
+    assert.ok(authCode?.startsWith("orion_code_"));
+
+    const tokenRes = await fetch(`${baseUrl}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: authCode,
+        client_id: regJson.client_id,
+        redirect_uri: "https://claude.com/api/mcp/auth_callback",
+        code_verifier: codeVerifier,
+      }).toString(),
+    });
+    assert.equal(tokenRes.status, 200);
+    const tokenJson = await tokenRes.json();
+    assert.ok(tokenJson.access_token?.startsWith("orion_at_"));
+
+    // 7. Authenticated standalone Cloud MCP (initialize + tools/list + queue_android_objective)
+    const initRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${tokenJson.access_token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude", version: "1.0" } },
+      }),
+    });
+    assert.equal(initRes.status, 200);
+    const initJson = await initRes.json();
+    assert.equal(initJson.result.protocolVersion, "2025-06-18");
+
+    const queueRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${tokenJson.access_token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "queue_android_objective", arguments: { objective: "Open Calendar" } },
+      }),
+    });
+    assert.equal(queueRes.status, 200);
+    const queueJson = await queueRes.json();
+    assert.ok(queueJson.result.content[0].text.includes("Open Calendar"));
+
+    // 8. Delete registered client via Web API
+    const delRes = await fetch(`${baseUrl}/api/mcp/clients/${encodeURIComponent(regJson.client_id)}`, {
+      method: "DELETE",
+      headers: { "X-Orion-Bridge-Secret": secret },
+    });
+    assert.equal(delRes.status, 200);
+
+    // 9. Reject wrong bridge secret on /bridge/connect with 401
     const badStatus = await new Promise((resolve, reject) => {
       const sock = net.connect(port, "127.0.0.1", () => {
         sock.write(
@@ -73,7 +202,7 @@ test("ORION Node Public Gateway serves offline website, enforces bridge secret, 
     });
     assert.ok(badStatus.includes("401"));
 
-    // 4. Connect valid simulated Android bridge & verify live request forwarding
+    // 10. Connect valid simulated Android bridge & verify live request forwarding
     const deviceSock = await new Promise((resolve, reject) => {
       const sock = net.connect(port, "127.0.0.1", () => {
         sock.write(

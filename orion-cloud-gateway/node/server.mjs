@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 /**
- * ORION Public Cloud Gateway & Live Website (Zero-Dependency Node.js 20+)
+ * ORION Web App + Public Cloud Gateway (Zero-Dependency Node.js 22+)
  *
- * Deployable to Google Cloud Run, Render, Railway, Fly.io, Docker, or any VPS (e.g. https://orion.open).
- * Implements native RFC 6455 WebSocket reverse-bridge for Android (/bridge/connect) and forwards
- * all public HTTPS Website (GET /), OAuth 2.1 (/.well-known/*, /oauth/*), and MCP (/mcp) requests
- * directly to the connected ORION Android device.
+ * Deployable to Google Cloud Run, Render, Railway, Fly.io, Docker, or any VPS.
+ * Serves the full ORION Web Version with MCP Registration (RFC 7591 + OAuth 2.1 PKCE),
+ * handles standalone Cloud MCP 2025-06-18 when the Android device is offline, and forwards
+ * live MCP/OAuth traffic over native RFC 6455 WebSocket (/bridge/connect) when Android is online.
  *
  * Environment variables:
  *   PORT                - HTTP listen port (default: 8080)
- *   ORION_BRIDGE_SECRET - Shared secret required on X-Orion-Bridge-Secret for /bridge/connect
- *   PUBLIC_BASE_URL     - Optional canonical origin override (e.g. https://orion.open)
+ *   ORION_BRIDGE_SECRET - Shared secret required for /bridge/connect and Web Admin/MCP access
+ *   PUBLIC_BASE_URL     - Optional canonical origin override (e.g. https://orion.example.com)
  */
 
 import http from "node:http";
 import crypto from "node:crypto";
+import { OrionEdgeMcpCore, constantTimeEqual, htmlResponse } from "../shared/mcp-edge-core.mjs";
+import { buildOrionWebAppHtml } from "../shared/web-app-html.mjs";
 
 const PORT = Number(process.env.PORT || 8080);
 const BRIDGE_SECRET = (process.env.ORION_BRIDGE_SECRET || "").trim();
@@ -34,69 +36,6 @@ const HOP_BY_HOP = new Set([
   "transfer-encoding",
   "upgrade",
 ]);
-
-function constantTimeEqual(a, b) {
-  const ba = Buffer.from(String(a || ""), "utf8");
-  const bb = Buffer.from(String(b || ""), "utf8");
-  if (ba.length !== bb.length) return false;
-  return crypto.timingSafeEqual(ba, bb);
-}
-
-function escapeHtml(raw) {
-  return String(raw || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function buildOfflineWebsiteHtml(origin, deviceSlug) {
-  const safeOrigin = escapeHtml(origin);
-  const safeSlug = escapeHtml(deviceSlug || "orion");
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>ORION — Public Android MCP Gateway</title>
-  <style>
-    :root { --bg:#070b14; --card:#0f172a; --border:rgba(148,163,184,0.22); --text:#f1f5f9; --muted:#94a3b8; --cyan:#38bdf8; --warn:#fbbf24; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
-    .card { width:100%; max-width:680px; background:var(--card); border:1px solid var(--border); border-radius:20px; padding:26px; box-shadow:0 24px 64px rgba(0,0,0,0.48); }
-    .row { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-    h1 { margin:0; font-size:22px; letter-spacing:0.04em; }
-    .badge { font-size:11px; font-weight:700; padding:6px 12px; border-radius:999px; background:rgba(251,191,36,0.14); color:var(--warn); border:1px solid rgba(251,191,36,0.45); }
-    p { color:var(--muted); font-size:14px; line-height:1.6; }
-    .box { background:#070b14; border:1px solid var(--border); border-radius:12px; padding:12px 14px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; color:var(--cyan); margin:10px 0; word-break:break-all; }
-    .label { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:0.06em; margin-top:14px; }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <div class="row">
-      <h1>ORION ANDROID MCP GATEWAY</h1>
-      <span class="badge">ANDROID DEVICE OFFLINE</span>
-    </div>
-    <p>
-      This public ORION server is online and awaiting your Android device (<strong>${safeSlug}</strong>).
-      Open <strong>ORION</strong> on Android, paste this Public Website URL, and start the MCP Server to go live.
-    </p>
-    <div class="label">Website Portal URL</div>
-    <div class="box">${safeOrigin}/</div>
-    <div class="label">MCP Endpoint (ChatGPT / Claude / Gemini / SPIKE)</div>
-    <div class="box">${safeOrigin}/mcp</div>
-    <div class="label">OAuth 2.1 Discovery Metadata</div>
-    <div class="box">${safeOrigin}/.well-known/oauth-protected-resource</div>
-    <div class="label">Health Check</div>
-    <div class="box">${safeOrigin}/health</div>
-  </main>
-</body>
-</html>`;
-}
-
-// --- Minimal RFC 6455 WebSocket Frame Encoder / Decoder ---
 
 function encodeWsFrame(opcode, payloadBuf) {
   const payload = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(String(payloadBuf || ""), "utf8");
@@ -143,6 +82,7 @@ export function createOrionGatewayServer({ bridgeSecret = BRIDGE_SECRET, publicB
   let activeDeviceSocket = null;
   let deviceMeta = { deviceSlug: "orion", connectedAt: null };
   const pending = new Map();
+  const mcpCore = new OrionEdgeMcpCore();
 
   function failAllPending(reason) {
     for (const [id, entry] of pending.entries()) {
@@ -193,40 +133,6 @@ export function createOrionGatewayServer({ bridgeSecret = BRIDGE_SECRET, publicB
       return;
     }
 
-    if (!activeDeviceSocket || activeDeviceSocket.destroyed) {
-      if (req.method === "GET" && (parsedUrl.pathname === "/" || parsedUrl.pathname === "/index.html" || parsedUrl.pathname === "/portal")) {
-        res.writeHead(200, {
-          "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy": "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-          "X-Content-Type-Options": "nosniff",
-          "Referrer-Policy": "no-referrer",
-          "Cache-Control": "no-store",
-        });
-        res.end(buildOfflineWebsiteHtml(origin, deviceMeta.deviceSlug));
-        return;
-      }
-      if (req.method === "GET" && parsedUrl.pathname === "/health") {
-        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(
-          JSON.stringify({
-            status: "gateway_online",
-            deviceConnected: false,
-            website: `${origin}/`,
-            mcpEndpoint: `${origin}/mcp`,
-          })
-        );
-        return;
-      }
-      res.writeHead(503, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          error: { code: -32053, message: "ORION Android device is currently offline." },
-        })
-      );
-      return;
-    }
-
     const chunks = [];
     let bodyLen = 0;
     let aborted = false;
@@ -263,6 +169,70 @@ export function createOrionGatewayServer({ bridgeSecret = BRIDGE_SECRET, publicB
         queryObj[k] = v;
       }
 
+      const deviceConnected = Boolean(activeDeviceSocket && !activeDeviceSocket.destroyed);
+
+      // 1. Always serve ORION Web App UI at /, /index.html, /web, /portal
+      if (
+        req.method === "GET" &&
+        (parsedUrl.pathname === "/" || parsedUrl.pathname === "/index.html" || parsedUrl.pathname === "/web" || parsedUrl.pathname === "/portal")
+      ) {
+        await mcpCore.ensureLoaded();
+        const html = buildOrionWebAppHtml({
+          origin,
+          deviceConnected,
+          deviceInfo: deviceMeta,
+          registeredClientsCount: mcpCore.state.clients.length,
+          authProtected: bridgeSecret.length > 0,
+        });
+        const out = htmlResponse(html, 200, { "X-Orion-Public-Gateway": "node-edge" });
+        res.writeHead(out.status, out.headers);
+        res.end(out.body);
+        return;
+      }
+
+      if (parsedUrl.pathname === "/api/mcp/clients" || parsedUrl.pathname.startsWith("/api/mcp/clients/")) {
+        const handled = await mcpCore.handleRequest({
+          method: req.method,
+          pathname: parsedUrl.pathname,
+          query: queryObj,
+          headers: headersObj,
+          body: bodyStr,
+          origin,
+          configuredSecret: bridgeSecret,
+          deviceConnected,
+          deviceInfo: deviceMeta,
+        });
+        if (handled) {
+          res.writeHead(handled.status, { ...handled.headers, "X-Orion-Public-Gateway": "node-edge" });
+          res.end(handled.status === 204 ? undefined : handled.body);
+          return;
+        }
+      }
+
+      // 3. Offline standalone Web Cloud Mode (full OAuth 2.1, RFC 7591, Discovery, and Cloud MCP)
+      if (!deviceConnected) {
+        const handled = await mcpCore.handleRequest({
+          method: req.method,
+          pathname: parsedUrl.pathname,
+          query: queryObj,
+          headers: headersObj,
+          body: bodyStr,
+          origin,
+          configuredSecret: bridgeSecret,
+          deviceConnected: false,
+          deviceInfo: deviceMeta,
+        });
+        if (handled) {
+          res.writeHead(handled.status, { ...handled.headers, "X-Orion-Public-Gateway": "node-edge" });
+          res.end(handled.status === 204 || handled.status === 202 ? undefined : handled.body);
+          return;
+        }
+        res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: "Not found", path: parsedUrl.pathname }));
+        return;
+      }
+
+      // 4. Online Android Device Bridge forwarding
       const requestId = crypto.randomUUID();
       const responsePromise = new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -450,6 +420,6 @@ export function createOrionGatewayServer({ bridgeSecret = BRIDGE_SECRET, publicB
 if (import.meta.url === `file://${process.argv[1]}`) {
   const srv = createOrionGatewayServer();
   srv.listen(PORT, "0.0.0.0", () => {
-    console.log(`[ORION Public Gateway] Listening on 0.0.0.0:${PORT} (bridge auth: ${BRIDGE_SECRET ? "enabled" : "open"})`);
+    console.log(`[ORION Web & MCP Gateway] Listening on 0.0.0.0:${PORT} (bridge auth: ${BRIDGE_SECRET ? "enabled" : "open"})`);
   });
 }

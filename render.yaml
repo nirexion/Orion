@@ -3,7 +3,7 @@ services:
     name: orion-mcp-gateway
     runtime: docker
     dockerfilePath: ./orion-cloud-gateway/node/Dockerfile
-    dockerContext: ./orion-cloud-gateway/node
+    dockerContext: ./orion-cloud-gateway
     plan: free
     healthCheckPath: /health
     autoDeploy: true

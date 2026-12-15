@@ -1,18 +1,20 @@
 /**
- * ORION Public Cloud Edge Gateway + Live Website (Cloudflare Workers + Durable Objects)
+ * ORION Web App + Public Cloud Edge Gateway (Cloudflare Workers + Durable Objects)
  *
- * Exposes an Android device running ORION as a real, globally reachable HTTPS website & MCP 2025-06-18 server:
- *   - Website Portal:             https://<your-worker-or-domain>/
- *   - ChatGPT/Claude/Gemini MCP:  https://<your-worker-or-domain>/mcp
- *   - OAuth 2.1 Discovery:        https://<your-worker-or-domain>/.well-known/oauth-protected-resource
- *   - OAuth 2.1 Auth Server:      https://<your-worker-or-domain>/.well-known/oauth-authorization-server
- *   - Android Outbound Bridge:    wss://<your-worker-or-domain>/bridge/connect
+ * Full-featured always-online Web Version of Project ORION with MCP Registration:
+ *   - Web App & MCP Registration Hub: https://<your-worker-or-domain>/
+ *   - ChatGPT/Claude/Gemini MCP:      https://<your-worker-or-domain>/mcp
+ *   - RFC 7591 Dynamic Registration:  https://<your-worker-or-domain>/oauth/register
+ *   - OAuth 2.1 Discovery:            https://<your-worker-or-domain>/.well-known/oauth-protected-resource
+ *   - OAuth 2.1 Auth Server:          https://<your-worker-or-domain>/.well-known/oauth-authorization-server
+ *   - Android Outbound Bridge:        wss://<your-worker-or-domain>/bridge/connect
  *
- * Security:
- *   - Set secret via: `npx wrangler secret put ORION_BRIDGE_SECRET`
- *   - Never hardcode secrets. Constant-time comparison protects bridge registration.
- *   - All /mcp calls are still authenticated on the Android device (OAuth 2.1 or Bearer token).
+ * Works 24/7 in Web Cloud Mode (full OAuth 2.1 + PKCE + RFC 7591 Registration + Cloud MCP tools)
+ * and seamlessly routes live /mcp calls to your ORION Android phone whenever the bridge is online.
  */
+
+import { OrionEdgeMcpCore, constantTimeEqual, htmlResponse } from "../shared/mcp-edge-core.mjs";
+import { buildOrionWebAppHtml } from "../shared/web-app-html.mjs";
 
 const MAX_BODY_BYTES = 256 * 1024;
 const FORWARD_TIMEOUT_MS = 28_000;
@@ -26,74 +28,6 @@ const HOP_BY_HOP_HEADERS = new Set([
   "transfer-encoding",
   "upgrade",
 ]);
-
-function constantTimeEqual(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  const enc = new TextEncoder();
-  const ba = enc.encode(a);
-  const bb = enc.encode(b);
-  if (ba.length !== bb.length) return false;
-  let diff = 0;
-  for (let i = 0; i < ba.length; i++) {
-    diff |= ba[i] ^ bb[i];
-  }
-  return diff === 0;
-}
-
-function escapeHtml(raw) {
-  return String(raw || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function buildOfflineWebsiteHtml(origin, deviceSlug) {
-  const safeOrigin = escapeHtml(origin);
-  const safeSlug = escapeHtml(deviceSlug || "orion");
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>ORION — Public Android MCP Gateway</title>
-  <style>
-    :root { --bg:#070b14; --card:#0f172a; --border:rgba(148,163,184,0.22); --text:#f1f5f9; --muted:#94a3b8; --cyan:#38bdf8; --warn:#fbbf24; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
-    .card { width:100%; max-width:680px; background:var(--card); border:1px solid var(--border); border-radius:20px; padding:26px; box-shadow:0 24px 64px rgba(0,0,0,0.48); }
-    .row { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-    h1 { margin:0; font-size:22px; letter-spacing:0.04em; }
-    .badge { font-size:11px; font-weight:700; padding:6px 12px; border-radius:999px; background:rgba(251,191,36,0.14); color:var(--warn); border:1px solid rgba(251,191,36,0.45); }
-    p { color:var(--muted); font-size:14px; line-height:1.6; }
-    .box { background:#070b14; border:1px solid var(--border); border-radius:12px; padding:12px 14px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; color:var(--cyan); margin:10px 0; word-break:break-all; }
-    .label { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:0.06em; margin-top:14px; }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <div class="row">
-      <h1>ORION ANDROID MCP GATEWAY</h1>
-      <span class="badge">ANDROID DEVICE OFFLINE</span>
-    </div>
-    <p>
-      This public HTTPS gateway is online and waiting for your Android phone (<strong>${safeSlug}</strong>)
-      to connect its encrypted outbound bridge. Open the <strong>ORION</strong> Android app, enter this URL under
-      <strong>Public Cloud Website &amp; MCP URL</strong>, and tap <strong>Start MCP Server</strong>.
-    </p>
-    <div class="label">Public Website URL</div>
-    <div class="box">${safeOrigin}/</div>
-    <div class="label">Public MCP Endpoint (ChatGPT / Claude / Gemini / SPIKE)</div>
-    <div class="box">${safeOrigin}/mcp</div>
-    <div class="label">OAuth 2.1 Discovery Metadata</div>
-    <div class="box">${safeOrigin}/.well-known/oauth-protected-resource</div>
-    <div class="label">Gateway Health</div>
-    <div class="box">${safeOrigin}/health</div>
-  </main>
-</body>
-</html>`;
-}
 
 export default {
   async fetch(request, env) {
@@ -117,11 +51,16 @@ export class OrionDeviceBridgeDO {
     this.deviceSocket = null;
     this.deviceInfo = { deviceSlug: "orion", connectedAt: null, serverVersion: "" };
     this.pending = new Map();
+    this.mcpCore = new OrionEdgeMcpCore({
+      load: () => this.state.storage.get("orion_web_mcp_state"),
+      save: (data) => this.state.storage.put("orion_web_mcp_state", data),
+    });
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     const origin = `${url.protocol}//${url.host}`;
+    const configuredSecret = (this.env.ORION_BRIDGE_SECRET || "").trim();
 
     // 1. Android outbound persistent WebSocket bridge endpoint
     if (url.pathname === "/bridge/connect") {
@@ -132,7 +71,6 @@ export class OrionDeviceBridgeDO {
         });
       }
 
-      const configuredSecret = (this.env.ORION_BRIDGE_SECRET || "").trim();
       if (configuredSecret.length > 0) {
         const suppliedSecret = (request.headers.get("X-Orion-Bridge-Secret") || "").trim();
         if (!constantTimeEqual(suppliedSecret, configuredSecret)) {
@@ -158,7 +96,7 @@ export class OrionDeviceBridgeDO {
       this.deviceInfo = {
         deviceSlug: url.searchParams.get("device") || request.headers.get("X-Orion-Device-Slug") || "orion",
         connectedAt: new Date().toISOString(),
-        serverVersion: request.headers.get("X-Orion-Server-Version") || "2.1.0",
+        serverVersion: request.headers.get("X-Orion-Server-Version") || "2.2.0",
       };
 
       server.addEventListener("message", (event) => {
@@ -182,57 +120,7 @@ export class OrionDeviceBridgeDO {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // 2. If Android phone is offline, serve clean gateway status or offline website
-    if (!this.deviceSocket || this.deviceSocket.readyState !== 1) {
-      if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/portal")) {
-        return new Response(buildOfflineWebsiteHtml(origin, this.deviceInfo.deviceSlug), {
-          status: 200,
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Content-Security-Policy": "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-            "Cache-Control": "no-store",
-          },
-        });
-      }
-      if (request.method === "GET" && url.pathname === "/health") {
-        return new Response(
-          JSON.stringify({
-            status: "gateway_online",
-            deviceConnected: false,
-            website: `${origin}/`,
-            mcpEndpoint: `${origin}/mcp`,
-            message: "Public gateway is live. Connect your ORION Android app to activate MCP endpoints.",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } }
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          error: {
-            code: -32053,
-            message: "ORION Android device is currently offline. Start ORION MCP Server and enable Public Cloud Bridge on your phone.",
-          },
-        }),
-        { status: 503, headers: { "Content-Type": "application/json; charset=utf-8" } }
-      );
-    }
-
-    // 3. Forward public HTTPS request directly to the connected Android device over WebSocket
-    const rawBody =
-      request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS"
-        ? ""
-        : await request.text();
-
-    if (new TextEncoder().encode(rawBody).length > MAX_BODY_BYTES) {
-      return new Response(
-        JSON.stringify({ jsonrpc: "2.0", error: { code: -32013, message: "Request body exceeds 256 KB limit." } }),
-        { status: 413, headers: { "Content-Type": "application/json; charset=utf-8" } }
-      );
-    }
-
+    const deviceConnected = Boolean(this.deviceSocket && this.deviceSocket.readyState === 1);
     const headersObj = {};
     for (const [k, v] of request.headers.entries()) {
       const lower = k.toLowerCase();
@@ -248,6 +136,82 @@ export class OrionDeviceBridgeDO {
       queryObj[k] = v;
     }
 
+    const rawBody =
+      request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS"
+        ? ""
+        : await request.text();
+
+    if (new TextEncoder().encode(rawBody).length > MAX_BODY_BYTES) {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", error: { code: -32013, message: "Request body exceeds 256 KB limit." } }),
+        { status: 413, headers: { "Content-Type": "application/json; charset=utf-8" } }
+      );
+    }
+
+    // 2. Always serve the full ORION Web App UI at /, /index.html, /web, /portal
+    if (
+      request.method === "GET" &&
+      (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/web" || url.pathname === "/portal")
+    ) {
+      await this.mcpCore.ensureLoaded();
+      const html = buildOrionWebAppHtml({
+        origin,
+        deviceConnected,
+        deviceInfo: this.deviceInfo,
+        registeredClientsCount: this.mcpCore.state.clients.length,
+        authProtected: configuredSecret.length > 0,
+      });
+      const res = htmlResponse(html, 200, { "X-Orion-Public-Gateway": "cloudflare-edge" });
+      return new Response(res.body, { status: res.status, headers: res.headers });
+    }
+
+    // 3. Always handle Web MCP Registration Management API at the edge (/api/mcp/clients*)
+    if (url.pathname === "/api/mcp/clients" || url.pathname.startsWith("/api/mcp/clients/")) {
+      const handled = await this.mcpCore.handleRequest({
+        method: request.method,
+        pathname: url.pathname,
+        query: queryObj,
+        headers: headersObj,
+        body: rawBody,
+        origin,
+        configuredSecret,
+        deviceConnected,
+        deviceInfo: this.deviceInfo,
+      });
+      if (handled) {
+        return new Response(handled.status === 204 ? null : handled.body, {
+          status: handled.status,
+          headers: { ...handled.headers, "X-Orion-Public-Gateway": "cloudflare-edge" },
+        });
+      }
+    }
+
+    // 4. When Android phone is offline, serve full standalone Cloud OAuth 2.1 + RFC 7591 + MCP 2025-06-18
+    if (!deviceConnected) {
+      const handled = await this.mcpCore.handleRequest({
+        method: request.method,
+        pathname: url.pathname,
+        query: queryObj,
+        headers: headersObj,
+        body: rawBody,
+        origin,
+        configuredSecret,
+        deviceConnected: false,
+        deviceInfo: this.deviceInfo,
+      });
+      if (handled) {
+        return new Response(handled.status === 204 || handled.status === 202 ? null : handled.body, {
+          status: handled.status,
+          headers: { ...handled.headers, "X-Orion-Public-Gateway": "cloudflare-edge" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "Not found", path: url.pathname }), {
+        status: 404,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      });
+    }
+
+    // 5. When Android phone IS connected, forward MCP/OAuth/Health requests live to Android over WebSocket
     const requestId = crypto.randomUUID();
     const responsePromise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -269,7 +233,7 @@ export class OrionDeviceBridgeDO {
           body: rawBody,
         })
       );
-    } catch (err) {
+    } catch (_) {
       const entry = this.pending.get(requestId);
       if (entry) {
         clearTimeout(entry.timer);
