@@ -12,7 +12,8 @@ bindings = [
 tag = "v1"
 new_sqlite_classes = ["OrionDeviceBridgeDO"]
 
-# Optional: bind your own domain such as https://orion.open
-# routes = [
-#   { pattern = "orion.open", custom_domain = true }
-# ]
+# Custom domain routing for https://orion.nirexion.dev
+# Requires nirexion.dev DNS zone active in your Cloudflare account.
+routes = [
+  { pattern = "orion.nirexion.dev", custom_domain = true }
+]

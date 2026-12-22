@@ -108,6 +108,7 @@ data class McpServerRuntimeState(
 
     companion object {
         private val PUBLIC_TUNNEL_SUFFIXES = listOf(
+            ".nirexion.dev",
             ".workers.dev",
             ".run.app",
             ".onrender.com",

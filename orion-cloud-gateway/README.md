@@ -11,7 +11,9 @@ Exposes your Android phone's **ORION MCP Server** on a real, globally reachable 
 - **Health Check**: `https://<your-domain>/health`
 - **Android Encrypted Outbound Bridge**: `wss://<your-domain>/bridge/connect`
 
-## Option 1 — Cloudflare Workers (Free Instant Public HTTPS URL)
+## Option 1 — Cloudflare Workers (`https://orion.nirexion.dev`)
+
+`cloudflare/wrangler.toml` is pre-configured to bind `orion.nirexion.dev` as a Custom Domain route. Ensure the `nirexion.dev` DNS zone is active on your Cloudflare account, then deploy:
 
 ```bash
 cd orion-cloud-gateway/cloudflare
@@ -20,7 +22,9 @@ npx wrangler secret put ORION_BRIDGE_SECRET
 npx wrangler deploy
 ```
 
-Copy the resulting `https://orion-mcp-gateway.<your-subdomain>.workers.dev` URL (or attach your custom domain such as `https://orion.open` in `wrangler.toml`) into the **ORION Android app -> Public Website & MCP URL**, enter the same **Bridge Secret**, and tap **Connect Public URL**.
+Once deployed, open **`https://orion.nirexion.dev/`** and paste that URL plus the same **Bridge Secret** into **Orion Bridge Android -> Connections -> Public URL**.
+
+You can also deploy automatically on push to `main` via `.github/workflows/deploy-cloud-gateway.yml` by setting `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `ORION_BRIDGE_SECRET` in GitHub repository secrets.
 
 ## Option 2 — Google Cloud Run / Docker / VPS (`node` server)
 

@@ -698,7 +698,8 @@ class OrionMcpOAuthEngine(
             "aistudio.google.com",
             "localhost",
             "127.0.0.1",
-            "orion.open"
+            "orion.open",
+            "orion.nirexion.dev"
         )
 
         fun isAllowedRedirectUri(rawUri: String): Boolean {
