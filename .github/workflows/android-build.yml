@@ -90,7 +90,12 @@ jobs:
         run: |
           rm -f my-upload-key.jks
           if [ -n "$UPLOAD_KEYSTORE_BASE64" ]; then
+            if [ -z "$SECRET_STORE_PASSWORD" ] || [ -z "$SECRET_KEY_PASSWORD" ]; then
+              echo "Error: UPLOAD_KEYSTORE_BASE64 is set, but STORE_PASSWORD or KEY_PASSWORD secret is missing."
+              exit 1
+            fi
             echo "$UPLOAD_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            keytool -list -keystore my-upload-key.jks -storepass "$SECRET_STORE_PASSWORD" -alias upload > /dev/null
             echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> "$GITHUB_ENV"
           else
@@ -133,6 +138,28 @@ jobs:
           fi
           ls -lh dist/*.apk
 
+      - name: Verify APK Integrity, Alignment & Signature
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR=$(ls -d "$SDK_DIR/build-tools"/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+          shopt -s nullglob
+          APK_FILES=(dist/*.apk)
+          if [ ${#APK_FILES[@]} -eq 0 ]; then
+            echo "Error: No APK files found in dist/"
+            exit 1
+          fi
+          : > dist/checksums.txt
+          for APK in "${APK_FILES[@]}"; do
+            echo "=== Verifying $APK ==="
+            unzip -tqq "$APK"
+            BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK")"
+            printf '%s\n' "$BADGING" | head -n 10
+            "$BUILD_TOOLS_DIR/zipalign" -c -P 16 4 "$APK"
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$APK"
+            sha256sum "$APK" | tee -a dist/checksums.txt
+          done
+
       - name: Upload Raw Orion Debug APK (Unzipped .apk)
         if: ${{ github.event.inputs.build_profile != 'release-only' }}
         uses: actions/upload-artifact@v7
@@ -167,7 +194,12 @@ jobs:
 
           SHORT_SHA="${GITHUB_SHA:0:7}"
           RELEASE_TAG="v1.0-build.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}-${SHORT_SHA}"
-          RELEASE_NOTES="Direct installable Android APKs for ORION (\`com.nirexion.orion\`) built from commit \`${GITHUB_SHA}\` (Build #${GITHUB_RUN_NUMBER}, no .zip wrapper)."
+          CHECKSUMS_MD=""
+          if [ -f "dist/checksums.txt" ]; then
+            CHECKSUMS_MD=$'\n\n### SHA-256 Checksums\n```\n'"$(cat dist/checksums.txt)"$'\n```'
+          fi
+          SIZES_MD="$(ls -lh dist/*.apk | awk '{print "- `" $9 "`: " $5}' )"
+          RELEASE_NOTES="Direct installable Android APKs for ORION (\`com.nirexion.orion\`, Android 8.0+ / API 26+) built from commit \`${GITHUB_SHA}\` (Build #${GITHUB_RUN_NUMBER})."$'\n\n'"### Expected File Sizes"$'\n'"${SIZES_MD}${CHECKSUMS_MD}"$'\n\n'"If Android shows a parsing error, verify the downloaded file ends in \`.apk\` (not \`.zip\`), matches the size above, and was downloaded from this Release page while signed in if the repo is private."
 
           # Create a fresh unique release tag per build so GitHub Immutable Releases never fail with HTTP 422,
           # while --latest automatically updates https://github.com/<repo>/releases/latest.
@@ -187,3 +219,10 @@ jobs:
           echo "- **Direct Raw APK Artifacts (No .zip):** Download \`Orion-debug.apk\` and \`Orion-release.apk\` directly from the Artifacts section below." >> "$GITHUB_STEP_SUMMARY"
           echo "- **Latest GitHub Release:** [Releases → Latest](https://github.com/${GITHUB_REPOSITORY}/releases/latest)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Direct APK Download:** [Orion-release.apk](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Orion-release.apk) | [Orion-debug.apk](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Orion-debug.apk)" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "dist/checksums.txt" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "### Verified SHA-256 Checksums" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            cat dist/checksums.txt >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
