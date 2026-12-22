@@ -10,10 +10,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,14 +44,9 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -68,7 +63,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,6 +75,12 @@ import com.example.orion.bridge.ObservationCaptureMode
 import com.example.orion.bridge.ScreenshotRetentionPolicy
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.ui.components.OrionGlassPanel
+import com.example.ui.components.OrionIconGlassTile
+import com.example.ui.components.OrionLiquidButton
+import com.example.ui.components.OrionLiquidSecondaryButton
+import com.example.ui.components.OrionStatusBadge
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalOrionIsDark
 import com.example.ui.theme.OrionElectricBlue
 import com.example.ui.theme.OrionPrimaryCyan
 import com.example.ui.theme.OrionSecondaryViolet
@@ -96,6 +96,7 @@ fun OrionDeviceVisionScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isDark = LocalOrionIsDark.current
     val accSnap by viewModel.accessibilitySnapshot.collectAsStateWithLifecycle()
     val visionState by viewModel.visionState.collectAsStateWithLifecycle()
 
@@ -184,31 +185,49 @@ fun OrionDeviceVisionScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Device Vision",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.onBackground
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Screen",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.onBackground
+                    )
+                    Text(
+                        text = if (visionState.isLiveMediaProjectionActive) "Live capture active" else "Photo picker & accessibility",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
                 IconButton(
                     onClick = { viewModel.refreshScreenObservation(requestVisualFrame = true) },
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("vision_refresh_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh screen observation",
-                        tint = OrionPrimaryCyan
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(if (isDark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f))
+                            .border(0.75.dp, if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh screen observation",
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
-            // 1. LIVE SCREEN PREVIEW THUMBNAIL CARD
+            // 1. LIVE SCREEN PREVIEW GLASS CARD
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
                 isHighlighted = visionState.isLiveMediaProjectionActive,
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(12.dp)
+                accentColor = OrionStatusVerified,
+                cornerRadius = 26.dp,
+                contentPadding = PaddingValues(14.dp)
             ) {
                 if (previewBitmap != null) {
                     Image(
@@ -217,37 +236,33 @@ fun OrionDeviceVisionScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(196.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .height(200.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
                     )
                 } else {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(172.dp)
+                            .height(176.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        OrionElectricBlue.copy(alpha = 0.16f),
-                                        OrionSecondaryViolet.copy(alpha = 0.14f)
-                                    )
-                                )
+                                if (isDark) Color.Black.copy(alpha = 0.28f)
+                                else Color.Black.copy(alpha = 0.04f)
                             )
-                            .border(1.dp, colors.outline.copy(alpha = 0.4f), RoundedCornerShape(16.dp)),
+                            .border(
+                                0.75.dp,
+                                if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f),
+                                RoundedCornerShape(16.dp)
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.padding(16.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Visibility,
-                                contentDescription = null,
-                                tint = OrionPrimaryCyan,
-                                modifier = Modifier.size(34.dp)
-                            )
+                            OrionIconGlassTile(icon = Icons.Rounded.Visibility, size = 44.dp, cornerRadius = 14.dp)
                             Text(
                                 text = if (visionState.lastScreenshotSuppressedForPrivacy) {
                                     "Preview paused on protected screen"
@@ -261,91 +276,79 @@ fun OrionDeviceVisionScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (!visionState.isLiveMediaProjectionActive) {
-                        Button(
+                        OrionLiquidButton(
                             onClick = {
                                 val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                                 projectionLauncher.launch(mgr.createScreenCaptureIntent())
                             },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = OrionElectricBlue),
+                            cornerRadius = 14.dp,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
                                 .testTag("vision_start_projection_button")
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ScreenShare, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Authorize", maxLines = 1)
+                            Text("Authorize", maxLines = 1, style = MaterialTheme.typography.labelLarge)
                         }
                     } else {
-                        Button(
+                        OrionLiquidButton(
                             onClick = { viewModel.stopLiveMediaProjection() },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = OrionStatusError),
+                            accentStart = Color(0xFFE11D48),
+                            accentEnd = OrionStatusError,
+                            cornerRadius = 14.dp,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
                                 .testTag("vision_stop_projection_button")
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.StopScreenShare, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Stop", maxLines = 1)
+                            Text("Stop", maxLines = 1, style = MaterialTheme.typography.labelLarge)
                         }
                     }
 
-                    OutlinedButton(
+                    OrionLiquidSecondaryButton(
                         onClick = {
                             photoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.outline),
+                        cornerRadius = 14.dp,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                             .testTag("vision_import_screenshot_button")
                     ) {
-                        Icon(Icons.Rounded.ImageSearch, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Import", maxLines = 1)
+                        Text("Import", maxLines = 1, color = colors.onSurface, style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
 
-            // 2. SCREEN ANALYSIS STATUS CARD (Matches emerald reference card)
+            // 2. SCREEN ANALYSIS STATUS CARD
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 20.dp,
-                contentPadding = PaddingValues(14.dp)
+                isHighlighted = elementCount > 0,
+                accentColor = OrionStatusVerified,
+                cornerRadius = 22.dp,
+                contentPadding = PaddingValues(16.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(
-                                (if (elementCount > 0 || isAccessibilityEnabled) OrionStatusVerified else OrionStatusWarning)
-                                    .copy(alpha = 0.16f)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (elementCount > 0) Icons.Rounded.CheckCircle else Icons.Rounded.AccessibilityNew,
-                            contentDescription = null,
-                            tint = if (elementCount > 0 || isAccessibilityEnabled) OrionStatusVerified else OrionStatusWarning,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    val ready = elementCount > 0 || isAccessibilityEnabled
+                    OrionIconGlassTile(
+                        icon = if (elementCount > 0) Icons.Rounded.CheckCircle else Icons.Rounded.AccessibilityNew,
+                        tint = if (ready) OrionStatusVerified else OrionStatusWarning,
+                        size = 42.dp
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when {
@@ -369,10 +372,13 @@ fun OrionDeviceVisionScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    if (elementCount > 0) {
+                        OrionStatusBadge(text = "$elementCount", color = OrionStatusVerified)
+                    }
                 }
                 if (!isAccessibilityEnabled) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OrionLiquidSecondaryButton(
                         onClick = {
                             runCatching {
                                 context.startActivity(
@@ -381,150 +387,147 @@ fun OrionDeviceVisionScreen(
                                 )
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, OrionPrimaryCyan),
+                        cornerRadius = 14.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
                             .testTag("vision_enable_accessibility_button")
                     ) {
-                        Text("Open Accessibility Settings", color = OrionPrimaryCyan)
+                        Text("Open Accessibility Settings", color = OrionPrimaryCyan, style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
 
-            // 3. DETECTED ELEMENTS CHIPS
-            Text(
-                text = "Detected Elements",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.onSurfaceVariant
-            )
+            // 3. DETECTED ELEMENTS
+            OrionGlassPanel(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(16.dp)
+            ) {
+                Text(
+                    text = "Detected Elements",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.onSurface
+                )
+                Spacer(modifier = Modifier.height(10.dp))
 
-            if (detectedElements.isEmpty()) {
-                OrionGlassPanel(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 18.dp,
-                    contentPadding = PaddingValues(14.dp)
-                ) {
+                if (detectedElements.isEmpty()) {
                     Text(
                         text = "No UI elements detected yet. Tap Refresh or import a screenshot to extract on-screen controls and text.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
-                }
-            } else {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    detectedElements.forEach { (label, detail) ->
-                        val isSelected = selectedElementDetail == "$label\n$detail"
-                        Surface(
-                            onClick = {
-                                selectedElementDetail = if (isSelected) null else "$label\n$detail"
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) OrionElectricBlue.copy(alpha = 0.28f) else colors.surfaceVariant,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isSelected) OrionPrimaryCyan else colors.outline
-                            ),
-                            modifier = Modifier.height(48.dp)
-                        ) {
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        detectedElements.forEach { (label, detail) ->
+                            val isSelected = selectedElementDetail == "$label\n$detail"
                             Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 14.dp)
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        when {
+                                            isSelected && isDark -> Color(0xFFF4F5F7)
+                                            isSelected -> Color(0xFF111318)
+                                            isDark -> Color.White.copy(alpha = 0.06f)
+                                            else -> Color.Black.copy(alpha = 0.045f)
+                                        }
+                                    )
+                                    .border(
+                                        0.75.dp,
+                                        if (isSelected) Color.Transparent
+                                        else if (isDark) Color.White.copy(alpha = 0.12f)
+                                        else Color.Black.copy(alpha = 0.08f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        selectedElementDetail = if (isSelected) null else "$label\n$detail"
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (isSelected) OrionPrimaryCyan else colors.onSurface,
+                                    color = if (isSelected) (if (isDark) Color(0xFF0A0B0E) else Color.White) else colors.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
-                }
-                selectedElementDetail?.let { info ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.surfaceVariant,
-                        border = BorderStroke(1.dp, OrionPrimaryCyan.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    selectedElementDetail?.let { info ->
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = info,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = OrionPrimaryCyan,
-                            modifier = Modifier.padding(12.dp)
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = colors.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.Black.copy(alpha = if (isDark) 0.28f else 0.05f))
+                                .border(0.75.dp, if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                .padding(12.dp)
                         )
                     }
                 }
             }
 
-            // 4. COPY SANITIZED SCREEN CONTEXT (Zero in-app AI chat/API calls)
-            Button(
+            // 4. COPY SANITIZED SCREEN CONTEXT
+            OrionLiquidSecondaryButton(
                 onClick = { viewModel.copyScreenContextToClipboard() },
-                shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.surfaceVariant,
-                    contentColor = colors.onSurface
-                ),
-                border = BorderStroke(
-                    1.dp,
-                    Brush.horizontalGradient(listOf(OrionPrimaryCyan.copy(alpha = 0.7f), OrionSecondaryViolet.copy(alpha = 0.7f)))
-                ),
+                cornerRadius = 16.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(48.dp)
                     .testTag("vision_copy_context_button")
             ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Copy Screen Context", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                Text("Copy screen context", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium), color = colors.onSurface)
             }
 
-            // 5. Privacy & Capture Retention Controls (collapsible)
+            // 5. Privacy & Retention Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedButton(
+                OrionLiquidSecondaryButton(
                     onClick = { showPolicyControls = !showPolicyControls },
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, colors.outline),
-                    modifier = Modifier.weight(1f).height(48.dp)
+                    cornerRadius = 16.dp,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text("Capture Policies", style = MaterialTheme.typography.labelSmall)
+                    Text("Capture Policies", style = MaterialTheme.typography.labelSmall, color = colors.onSurface)
                 }
-                OutlinedButton(
+                OrionLiquidSecondaryButton(
                     onClick = { viewModel.purgeTemporaryScreenshots() },
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, colors.outline),
+                    accentColor = OrionStatusWarning,
+                    cornerRadius = 16.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
                         .testTag("vision_purge_temp_button")
                 ) {
                     Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = OrionStatusWarning, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Purge Temp", style = MaterialTheme.typography.labelSmall)
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Purge Temp", style = MaterialTheme.typography.labelSmall, color = OrionStatusWarning)
                 }
             }
 
             AnimatedVisibility(visible = showPolicyControls) {
                 OrionGlassPanel(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 18.dp,
-                    contentPadding = PaddingValues(14.dp)
+                    cornerRadius = 22.dp,
+                    contentPadding = PaddingValues(16.dp)
                 ) {
                     Text(
                         text = "Capture Mode",
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.onSurface
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -532,19 +535,21 @@ fun OrionDeviceVisionScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ObservationCaptureMode.entries.forEach { mode ->
-                            FilterChip(
+                            LiquidSelectablePill(
+                                label = mode.label,
                                 selected = visionState.observationMode == mode,
-                                onClick = { viewModel.updateObservationPolicies(mode, visionState.retentionPolicy) },
-                                label = { Text(mode.label) }
+                                accent = OrionPrimaryCyan,
+                                onClick = { viewModel.updateObservationPolicies(mode, visionState.retentionPolicy) }
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = "Screenshot Retention",
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.onSurface
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -552,17 +557,18 @@ fun OrionDeviceVisionScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ScreenshotRetentionPolicy.entries.forEach { policy ->
-                            FilterChip(
+                            LiquidSelectablePill(
+                                label = policy.label,
                                 selected = visionState.retentionPolicy == policy,
-                                onClick = { viewModel.updateObservationPolicies(visionState.observationMode, policy) },
-                                label = { Text(policy.label) }
+                                accent = OrionSecondaryViolet,
+                                onClick = { viewModel.updateObservationPolicies(visionState.observationMode, policy) }
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

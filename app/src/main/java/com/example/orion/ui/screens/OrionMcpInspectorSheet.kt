@@ -148,10 +148,12 @@ fun OrionMcpInspectorBottomSheet(
         viewModel.showToast("Copied $label.")
     }
 
+    val isDarkInspector = com.example.ui.theme.LocalOrionIsDark.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = if (isDarkInspector) Color(0xF212141A) else Color(0xF8FFFFFF),
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
@@ -279,8 +281,8 @@ fun OrionMcpInspectorBottomSheet(
                         enabled = !isRunningSelfTest,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = OrionElectricBlue,
-                            contentColor = Color.White
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         contentPadding = PaddingValues(vertical = 13.dp),
                         modifier = Modifier
@@ -291,7 +293,7 @@ fun OrionMcpInspectorBottomSheet(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Running Website + ChatGPT MCP Check…")
@@ -485,8 +487,8 @@ fun OrionMcpInspectorBottomSheet(
                         enabled = !isRunningInspectorCall,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = OrionElectricBlue,
-                            contentColor = Color.White
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         contentPadding = PaddingValues(vertical = 12.dp),
                         modifier = Modifier
@@ -494,7 +496,7 @@ fun OrionMcpInspectorBottomSheet(
                             .testTag("inspector_send_call_button")
                     ) {
                         if (isRunningInspectorCall) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Sending to 127.0.0.1:${mcpState.port}/mcp…")
                         } else {
@@ -706,7 +708,10 @@ fun OrionMcpInspectorBottomSheet(
                                         )
                                     },
                                     enabled = !isConnectingPeerAi,
-                                    colors = ButtonDefaults.buttonColors(containerColor = OrionElectricBlue),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("peer_ai_connect_button")
@@ -773,12 +778,15 @@ fun OrionMcpInspectorBottomSheet(
                                         viewModel.invokePeerAiMcpTool(chosen, peerToolArgsInput)
                                     },
                                     enabled = !isConnectingPeerAi,
-                                    colors = ButtonDefaults.buttonColors(containerColor = OrionPrimaryCyan),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("peer_ai_invoke_button")
                                 ) {
-                                    Text("Invoke Peer AI Tool", color = OrionSecondaryBackground)
+                                    Text("Invoke Peer AI Tool")
                                 }
                             }
 

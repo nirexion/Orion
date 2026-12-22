@@ -45,7 +45,9 @@ import com.example.orion.ui.AiConnectorTarget
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.ui.components.OrionAssistantBadge
 import com.example.ui.components.OrionEmblemIcon
+import com.example.ui.components.OrionGlassDivider
 import com.example.ui.components.OrionGlassPanel
+import com.example.ui.components.OrionIconGlassTile
 import com.example.ui.theme.OrionPrimaryCyan
 import com.example.ui.theme.OrionSecondaryViolet
 import com.example.ui.theme.OrionStatusVerified
@@ -78,7 +80,6 @@ fun OrionModelsScreen(
                 .widthIn(max = 640.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -96,13 +97,12 @@ fun OrionModelsScreen(
                     )
                 }
                 Text(
-                    text = "AI Connectors",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    text = "Connectors",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.onBackground
                 )
             }
 
-            // 1. Official AI Connectors (via MCP)
             Text(
                 text = "Official AI Assistants (via MCP)",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -111,8 +111,8 @@ fun OrionModelsScreen(
 
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                cornerRadius = 26.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 AiConnectorTarget.entries.forEachIndexed { idx, target ->
                     val providerKey = when (target) {
@@ -129,14 +129,14 @@ fun OrionModelsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { onOpenConnectorSheet(target) }
                             .padding(vertical = 12.dp, horizontal = 4.dp)
                             .testTag("models_row_${target.name.lowercase()}"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        OrionAssistantBadge(name = target.displayName, size = 40.dp)
+                        OrionAssistantBadge(name = target.displayName, size = 42.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = target.displayName,
@@ -165,17 +165,11 @@ fun OrionModelsScreen(
                         )
                     }
                     if (idx < AiConnectorTarget.entries.lastIndex) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(1.dp)
-                                .background(colors.outline.copy(alpha = 0.25f))
-                        )
+                        OrionGlassDivider()
                     }
                 }
             }
 
-            // 2. Advanced Options
             Text(
                 text = "Advanced Options",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -184,33 +178,20 @@ fun OrionModelsScreen(
 
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                cornerRadius = 26.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { showAdvancedConfig = !showAdvancedConfig }
                         .padding(vertical = 12.dp, horizontal = 4.dp)
                         .testTag("models_custom_endpoint_row"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(OrionSecondaryViolet.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Hub,
-                            contentDescription = null,
-                            tint = OrionSecondaryViolet,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    OrionIconGlassTile(icon = Icons.Rounded.Hub, tint = OrionSecondaryViolet, size = 40.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Custom Endpoint",
@@ -231,37 +212,19 @@ fun OrionModelsScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(colors.outline.copy(alpha = 0.25f))
-                )
+                OrionGlassDivider()
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { showAdvancedConfig = !showAdvancedConfig }
                         .padding(vertical = 12.dp, horizontal = 4.dp)
                         .testTag("models_local_models_row"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(OrionPrimaryCyan.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PhoneAndroid,
-                            contentDescription = null,
-                            tint = OrionPrimaryCyan,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    OrionIconGlassTile(icon = Icons.Rounded.PhoneAndroid, tint = OrionPrimaryCyan, size = 40.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Local Models (SPIKE / Ollama)",
@@ -283,14 +246,13 @@ fun OrionModelsScreen(
                 }
             }
 
-            // Expandable Full Provider & SPIKE Configurator (reuses existing backend-wired screen)
             AnimatedVisibility(visible = showAdvancedConfig) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(620.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(colors.surface.copy(alpha = 0.6f))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(colors.surface.copy(alpha = 0.55f))
                 ) {
                     OrionProvidersAndSpikeScreen(viewModel = viewModel)
                 }
@@ -298,11 +260,10 @@ fun OrionModelsScreen(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // 3. Powered by MCP Banner Card
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
                 isHighlighted = mcpState.isRunning,
-                cornerRadius = 22.dp,
+                cornerRadius = 24.dp,
                 contentPadding = PaddingValues(16.dp)
             ) {
                 Row(
@@ -317,9 +278,9 @@ fun OrionModelsScreen(
                             color = colors.onSurface
                         )
                         Text(
-                            text = "Zero-chat MCP Bridge • Keys sealed in Android Keystore",
+                            text = "Direct MCP bridge · Keys sealed in Android Keystore",
                             style = MaterialTheme.typography.labelSmall,
-                            color = OrionPrimaryCyan
+                            color = colors.onSurfaceVariant
                         )
                     }
                 }

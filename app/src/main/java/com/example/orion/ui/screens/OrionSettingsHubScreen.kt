@@ -9,11 +9,8 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,11 +37,10 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -71,7 +67,10 @@ import com.example.data.local.crypto.OrionSqlCipherSupport
 import com.example.orion.accessibility.OrionAccessibilityStateBus
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.ui.components.OrionEmblemIcon
+import com.example.ui.components.OrionGlassDivider
 import com.example.ui.components.OrionGlassPanel
+import com.example.ui.components.OrionIconGlassTile
+import com.example.ui.components.OrionLiquidSecondaryButton
 import com.example.ui.theme.OrionElectricBlue
 import com.example.ui.theme.OrionPrimaryCyan
 import com.example.ui.theme.OrionSecondaryViolet
@@ -146,20 +145,27 @@ fun OrionSettingsHubScreen(
                 .widthIn(max = 640.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.onBackground
-            )
+            Column {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.onBackground
+                )
+                Text(
+                    text = "Keystore & SQLCipher protected",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
 
-            // Main grouped settings list matching reference mockup
+            // Grouped Liquid Glass Settings Card
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                cornerRadius = 26.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 // 1. Permissions
-                SettingsListRow(
+                SettingsGlassRow(
                     icon = Icons.Rounded.Shield,
                     iconTint = OrionElectricBlue,
                     title = "Permissions",
@@ -174,7 +180,7 @@ fun OrionSettingsHubScreen(
                             .padding(bottom = 12.dp, start = 4.dp, end = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        PermissionMiniToggle("Overlay", hasOverlay) {
+                        PermissionMiniGlassRow("Overlay", hasOverlay) {
                             runCatching {
                                 context.startActivity(
                                     Intent(
@@ -184,7 +190,7 @@ fun OrionSettingsHubScreen(
                                 )
                             }
                         }
-                        PermissionMiniToggle("Accessibility", hasAccessibility) {
+                        PermissionMiniGlassRow("Accessibility", hasAccessibility) {
                             runCatching {
                                 context.startActivity(
                                     Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -192,21 +198,21 @@ fun OrionSettingsHubScreen(
                                 )
                             }
                         }
-                        PermissionMiniToggle("Notifications", hasNotifications) {
+                        PermissionMiniGlassRow("Notifications", hasNotifications) {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifications) {
                                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
                         }
                     }
                 }
-                SettingsDivider()
+                OrionGlassDivider()
 
                 // 2. Appearance
-                SettingsListRow(
+                SettingsGlassRow(
                     icon = Icons.Rounded.Palette,
                     iconTint = OrionSecondaryViolet,
                     title = "Appearance",
-                    subtitle = "${prefs.themeMode.lowercase().replaceFirstChar { it.uppercase() }} Mode",
+                    subtitle = prefs.themeMode.lowercase().replaceFirstChar { it.uppercase() },
                     onClick = { expandedSection = if (expandedSection == "appearance") null else "appearance" },
                     testTag = "settings_appearance_row"
                 )
@@ -218,10 +224,11 @@ fun OrionSettingsHubScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf("DARK" to "Dark", "LIGHT" to "Light", "SYSTEM" to "System").forEach { (mode, label) ->
-                            FilterChip(
+                            LiquidSelectablePill(
+                                label = label,
                                 selected = prefs.themeMode.equals(mode, ignoreCase = true),
+                                accent = OrionSecondaryViolet,
                                 onClick = { viewModel.setThemeMode(mode) },
-                                label = { Text(label) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("settings_theme_${mode.lowercase()}")
@@ -229,10 +236,10 @@ fun OrionSettingsHubScreen(
                         }
                     }
                 }
-                SettingsDivider()
+                OrionGlassDivider()
 
-                // 3. Privacy & Security (surfaces real Keystore + SQLCipher + Encrypted DataStore!)
-                SettingsListRow(
+                // 3. Privacy & Security
+                SettingsGlassRow(
                     icon = Icons.Rounded.Lock,
                     iconTint = OrionStatusVerified,
                     title = "Privacy & Security",
@@ -247,17 +254,17 @@ fun OrionSettingsHubScreen(
                             .padding(bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        SecurityStatusLine(
+                        SecurityStatusRow(
                             label = "Android Keystore",
                             value = if (isHardwareBacked) "Hardware-Backed" else "Software AES-256-GCM",
                             ok = true
                         )
-                        SecurityStatusLine(
+                        SecurityStatusRow(
                             label = "Room Database",
                             value = if (isDbEncrypted) "SQLCipher Encrypted" else "Pending Encryption",
                             ok = isDbEncrypted
                         )
-                        SecurityStatusLine(
+                        SecurityStatusRow(
                             label = "Preferences & Vault",
                             value = "Encrypted + Backup Excluded",
                             ok = true
@@ -281,14 +288,18 @@ fun OrionSettingsHubScreen(
                             }
                             Switch(
                                 checked = prefs.allowExternalScreenTransmission,
-                                onCheckedChange = { viewModel.setAllowExternalScreenTransmission(it) }
+                                onCheckedChange = { viewModel.setAllowExternalScreenTransmission(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = colors.onPrimary,
+                                    checkedTrackColor = colors.primary
+                                )
                             )
                         }
-                        OutlinedButton(
+                        OrionLiquidSecondaryButton(
                             onClick = { viewModel.rotateMcpPairingToken() },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, OrionStatusWarning.copy(alpha = 0.6f)),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                            accentColor = OrionStatusWarning,
+                            cornerRadius = 14.dp,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, tint = OrionStatusWarning, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -296,10 +307,10 @@ fun OrionSettingsHubScreen(
                         }
                     }
                 }
-                SettingsDivider()
+                OrionGlassDivider()
 
-                // 4. AI Connectors (opens dedicated AI Connectors screen)
-                SettingsListRow(
+                // 4. AI Connectors
+                SettingsGlassRow(
                     icon = Icons.Rounded.AutoAwesome,
                     iconTint = OrionPrimaryCyan,
                     title = "AI Connectors",
@@ -307,10 +318,10 @@ fun OrionSettingsHubScreen(
                     onClick = onOpenModels,
                     testTag = "settings_models_row"
                 )
-                SettingsDivider()
+                OrionGlassDivider()
 
-                // 5. MCP Configuration (opens Connections screen)
-                SettingsListRow(
+                // 5. MCP Configuration
+                SettingsGlassRow(
                     icon = Icons.Rounded.Link,
                     iconTint = OrionPrimaryCyan,
                     title = "MCP Configuration",
@@ -318,10 +329,10 @@ fun OrionSettingsHubScreen(
                     onClick = onOpenConnections,
                     testTag = "settings_mcp_config_row"
                 )
-                SettingsDivider()
+                OrionGlassDivider()
 
                 // 6. About Orion
-                SettingsListRow(
+                SettingsGlassRow(
                     icon = Icons.Rounded.Info,
                     iconTint = colors.onSurfaceVariant,
                     title = "About Orion",
@@ -347,33 +358,34 @@ fun OrionSettingsHubScreen(
                             color = colors.onSurfaceVariant
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
+                            OrionLiquidSecondaryButton(
                                 onClick = { viewModel.checkForAppUpdates() },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).height(48.dp)
+                                cornerRadius = 14.dp,
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Check Updates", style = MaterialTheme.typography.labelSmall)
+                                Text("Check Updates", style = MaterialTheme.typography.labelSmall, color = colors.onSurface)
                             }
-                            OutlinedButton(
+                            OrionLiquidSecondaryButton(
                                 onClick = onOpenMcpSettingsSheet,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).height(48.dp)
+                                accentColor = OrionSecondaryViolet,
+                                cornerRadius = 14.dp,
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Text("Server Options", style = MaterialTheme.typography.labelSmall)
+                                Text("Server Options", style = MaterialTheme.typography.labelSmall, color = colors.onSurface)
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-            // Footer badge card matching reference
+            // Liquid Glass Footer
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 20.dp,
+                cornerRadius = 22.dp,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 Row(
@@ -381,34 +393,23 @@ fun OrionSettingsHubScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
-                    OrionEmblemIcon(size = 30.dp)
+                    OrionEmblemIcon(size = 26.dp)
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Made with ",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Favorite,
-                        contentDescription = "love",
-                        tint = OrionStatusError,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = " for a smarter Android",
+                        text = "Orion Bridge · Local MCP for Android",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
 
 @Composable
-private fun SettingsListRow(
+private fun SettingsGlassRow(
     icon: ImageVector,
     iconTint: Color,
     title: String,
@@ -420,22 +421,14 @@ private fun SettingsListRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 4.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(iconTint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
-        }
+        OrionIconGlassTile(icon = icon, tint = iconTint, size = 40.dp)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -458,17 +451,7 @@ private fun SettingsListRow(
 }
 
 @Composable
-private fun SettingsDivider() {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-    )
-}
-
-@Composable
-private fun PermissionMiniToggle(label: String, granted: Boolean, onClick: () -> Unit) {
+private fun PermissionMiniGlassRow(label: String, granted: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -490,18 +473,23 @@ private fun PermissionMiniToggle(label: String, granted: Boolean, onClick: () ->
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        OutlinedButton(
+        OrionLiquidSecondaryButton(
             onClick = onClick,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.height(48.dp)
+            accentColor = if (granted) OrionStatusVerified else OrionPrimaryCyan,
+            cornerRadius = 12.dp,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
         ) {
-            Text(if (granted) "Granted" else "Grant", style = MaterialTheme.typography.labelSmall)
+            Text(
+                text = if (granted) "Granted" else "Grant",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (granted) OrionStatusVerified else OrionPrimaryCyan
+            )
         }
     }
 }
 
 @Composable
-private fun SecurityStatusLine(label: String, value: String, ok: Boolean) {
+private fun SecurityStatusRow(label: String, value: String, ok: Boolean) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,

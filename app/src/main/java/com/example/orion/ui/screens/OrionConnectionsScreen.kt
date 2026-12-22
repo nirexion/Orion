@@ -12,10 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,13 +39,11 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -78,7 +72,13 @@ import com.example.orion.mcp.OrionPublicRelayBridge
 import com.example.orion.ui.AiConnectorTarget
 import com.example.orion.ui.OrionAgentViewModel
 import com.example.ui.components.OrionAssistantBadge
+import com.example.ui.components.OrionGlassDivider
 import com.example.ui.components.OrionGlassPanel
+import com.example.ui.components.OrionIconGlassTile
+import com.example.ui.components.OrionLiquidButton
+import com.example.ui.components.OrionLiquidSecondaryButton
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalOrionIsDark
 import com.example.ui.theme.OrionElectricBlue
 import com.example.ui.theme.OrionPrimaryCyan
 import com.example.ui.theme.OrionStatusError
@@ -98,8 +98,8 @@ fun OrionConnectionsScreen(
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isDark = LocalOrionIsDark.current
     val mcpState by viewModel.mcpState.collectAsStateWithLifecycle()
-    val configuredProviders by viewModel.configuredProviders.collectAsStateWithLifecycle()
     val accSnap by viewModel.accessibilitySnapshot.collectAsStateWithLifecycle()
     val visionState by viewModel.visionState.collectAsStateWithLifecycle()
     val hasBridgeSecret by viewModel.hasPublicBridgeSecret.collectAsStateWithLifecycle()
@@ -179,7 +179,7 @@ fun OrionConnectionsScreen(
                 }
                 Text(
                     text = "Connections",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                     color = colors.onBackground
                 )
             }
@@ -193,8 +193,8 @@ fun OrionConnectionsScreen(
 
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(vertical = 4.dp, horizontal = 12.dp)
+                cornerRadius = 26.dp,
+                contentPadding = PaddingValues(vertical = 6.dp, horizontal = 14.dp)
             ) {
                 AiConnectorTarget.entries.forEachIndexed { idx, target ->
                     val providerKey = when (target) {
@@ -213,8 +213,8 @@ fun OrionConnectionsScreen(
                     val statusLabel = when {
                         matchingSession != null -> "Connected • ${matchingSession.authMode} • ${matchingSession.requestCount} calls"
                         matchingOAuth -> "Connected • OAuth 2.1"
-                        mcpState.isRunning -> "Not Connected • MCP Bridge Ready"
-                        else -> "Not Connected • Tap Setup"
+                        mcpState.isRunning -> "MCP Bridge Ready"
+                        else -> "Tap Setup to connect"
                     }
                     val statusColor = when {
                         isActuallyConnected -> OrionStatusVerified
@@ -224,13 +224,13 @@ fun OrionConnectionsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .testTag("connections_assistant_${target.name.lowercase()}")
-                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                            .padding(vertical = 10.dp, horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        OrionAssistantBadge(name = target.displayName, size = 40.dp)
+                        OrionAssistantBadge(name = target.displayName, size = 42.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = target.displayName,
@@ -250,39 +250,27 @@ fun OrionConnectionsScreen(
                                 imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = "${target.displayName} connected",
                                 tint = OrionStatusVerified,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                        OutlinedButton(
+                        OrionLiquidSecondaryButton(
                             onClick = { onOpenConnectorSheet(target) },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.outline),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.height(48.dp)
+                            cornerRadius = 14.dp,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                         ) {
                             Text("Setup", style = MaterialTheme.typography.labelSmall, color = OrionPrimaryCyan)
                         }
                     }
                     if (idx < AiConnectorTarget.entries.lastIndex) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(1.dp)
-                                .background(colors.outline.copy(alpha = 0.25f))
-                        )
+                        OrionGlassDivider()
                     }
                 }
                 if (mcpState.connectedClients.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(colors.outline.copy(alpha = 0.25f))
-                    )
+                    OrionGlassDivider()
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
@@ -293,7 +281,7 @@ fun OrionConnectionsScreen(
                         mcpState.connectedClients.take(4).forEach { sess ->
                             Text(
                                 text = "• ${sess.clientName} (${sess.authMode} • ${sess.protocolVersion} • ${sess.requestCount} req)",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                 color = colors.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -313,7 +301,8 @@ fun OrionConnectionsScreen(
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
                 isHighlighted = mcpState.isRunning || mcpState.isPublicBridgeLive,
-                cornerRadius = 22.dp,
+                accentColor = if (mcpState.isRunning) OrionStatusVerified else OrionPrimaryCyan,
+                cornerRadius = 26.dp,
                 contentPadding = PaddingValues(16.dp)
             ) {
                 Row(
@@ -321,40 +310,22 @@ fun OrionConnectionsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(OrionElectricBlue.copy(alpha = 0.2f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Hub,
-                            contentDescription = null,
-                            tint = OrionPrimaryCyan,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    OrionIconGlassTile(icon = Icons.Rounded.Hub, tint = OrionPrimaryCyan, size = 44.dp, cornerRadius = 15.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "MCP Bridge",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = colors.onSurface
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    mcpState.isPublicBridgeLive -> "Running • Public HTTPS Live"
-                                    mcpState.isRunning -> "Running • Port ${mcpState.port}"
-                                    else -> "Stopped"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (mcpState.isRunning || mcpState.isPublicBridgeLive) OrionStatusVerified else OrionStatusWarning
-                            )
-                        }
+                        Text(
+                            text = when {
+                                mcpState.isPublicBridgeLive -> "Running • Public HTTPS Live"
+                                mcpState.isRunning -> "Running • Port ${mcpState.port}"
+                                else -> "Stopped"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (mcpState.isRunning || mcpState.isPublicBridgeLive) OrionStatusVerified else OrionStatusWarning
+                        )
                     }
                     IconButton(
                         onClick = onOpenMcpSettingsSheet,
@@ -374,49 +345,50 @@ fun OrionConnectionsScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "Website: ${mcpState.effectiveWebsiteUrl}",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                     color = OrionPrimaryCyan,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "MCP: ${mcpState.effectiveConnectorUrl}",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                     color = OrionStatusVerified,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
+                    OrionLiquidButton(
                         onClick = { viewModel.toggleMcpServer() },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (mcpState.isRunning) OrionStatusError else OrionElectricBlue
-                        ),
+                        accentStart = if (mcpState.isRunning) Color(0xFFE11D48) else Color(0xFFFFFFFF),
+                        accentEnd = if (mcpState.isRunning) OrionStatusError else Color(0xFFFFFFFF),
+                        cornerRadius = 14.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
                             .testTag("connections_toggle_mcp_button")
                     ) {
-                        Text(if (mcpState.isRunning) "Stop Server" else "Start Server", maxLines = 1)
+                        Text(
+                            text = if (mcpState.isRunning) "Stop server" else "Start server",
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelLarge
+                        )
                     }
-                    OutlinedButton(
+                    OrionLiquidSecondaryButton(
                         onClick = { showUrlEditor = !showUrlEditor },
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, colors.outline),
+                        cornerRadius = 16.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(50.dp)
                             .testTag("connections_edit_public_url_button")
                     ) {
-                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Edit, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Public URL", maxLines = 1)
+                        Text("Public URL", maxLines = 1, color = colors.onSurface, style = MaterialTheme.typography.labelLarge)
                     }
                 }
 
@@ -434,7 +406,11 @@ fun OrionConnectionsScreen(
                             placeholder = { Text("https://orion-mcp.yourname.workers.dev") },
                             isError = endpointError != null,
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = OrionPrimaryCyan,
+                                unfocusedBorderColor = Color.White.copy(alpha = if (isDark) 0.24f else 0.7f)
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -448,22 +424,25 @@ fun OrionConnectionsScreen(
                             },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = colors.onBackground.copy(alpha = 0.45f),
+                                unfocusedBorderColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
+                            OrionLiquidSecondaryButton(
                                 onClick = {
                                     endpointDraft = ""
                                     bridgeSecretDraft = ""
                                     viewModel.resetMcpLinkToLocalIp()
                                     showUrlEditor = false
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                            ) { Text("Local Only") }
-                            Button(
+                                cornerRadius = 14.dp,
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) { Text("Local only", color = colors.onSurface) }
+                            OrionLiquidButton(
                                 onClick = {
                                     val err = if (normalizedPublic != null) {
                                         viewModel.connectPublicWebsiteAndMcp(
@@ -479,55 +458,47 @@ fun OrionConnectionsScreen(
                                     }
                                 },
                                 enabled = endpointError == null,
-                                colors = ButtonDefaults.buttonColors(containerColor = OrionElectricBlue),
-                                modifier = Modifier
-                                    .weight(1.2f)
-                                    .height(48.dp)
-                            ) { Text("Connect") }
+                                cornerRadius = 14.dp,
+                                modifier = Modifier.weight(1.2f)
+                            ) { Text("Connect", style = MaterialTheme.typography.labelLarge) }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
+                    OrionLiquidSecondaryButton(
                         onClick = { viewModel.openLiveWebsiteInBrowser() },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.outline),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                        cornerRadius = 14.dp,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Website", style = MaterialTheme.typography.labelSmall)
+                        Text("Website", style = MaterialTheme.typography.labelSmall, color = colors.onSurface)
                     }
-                    OutlinedButton(
+                    OrionLiquidSecondaryButton(
                         onClick = { copyToClipboard("MCP URL", mcpState.effectiveConnectorUrl) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.outline),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                        cornerRadius = 14.dp,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Copy URL", style = MaterialTheme.typography.labelSmall)
+                        Text("Copy URL", style = MaterialTheme.typography.labelSmall, color = colors.onSurface)
                     }
-                    OutlinedButton(
+                    OrionLiquidSecondaryButton(
                         onClick = onOpenInspectorSheet,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.outline),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                        cornerRadius = 14.dp,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Terminal, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Inspect", style = MaterialTheme.typography.labelSmall)
+                        Text("Inspect", style = MaterialTheme.typography.labelSmall, color = colors.onSurface)
                     }
                 }
             }
@@ -541,10 +512,10 @@ fun OrionConnectionsScreen(
 
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
+                cornerRadius = 26.dp,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
             ) {
-                DeviceAccessRow(
+                DeviceAccessGlassRow(
                     icon = Icons.Rounded.Layers,
                     iconTint = OrionStatusVerified,
                     title = "Overlay Permission",
@@ -562,8 +533,8 @@ fun OrionConnectionsScreen(
                     },
                     testTag = "connections_overlay_row"
                 )
-                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(colors.outline.copy(alpha = 0.25f)))
-                DeviceAccessRow(
+                OrionGlassDivider()
+                DeviceAccessGlassRow(
                     icon = Icons.Rounded.AccessibilityNew,
                     iconTint = OrionPrimaryCyan,
                     title = "Accessibility Service",
@@ -579,8 +550,8 @@ fun OrionConnectionsScreen(
                     },
                     testTag = "connections_accessibility_row"
                 )
-                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(colors.outline.copy(alpha = 0.25f)))
-                DeviceAccessRow(
+                OrionGlassDivider()
+                DeviceAccessGlassRow(
                     icon = Icons.Rounded.ScreenShare,
                     iconTint = OrionElectricBlue,
                     title = "Screen Capture",
@@ -604,7 +575,7 @@ fun OrionConnectionsScreen(
 }
 
 @Composable
-private fun DeviceAccessRow(
+private fun DeviceAccessGlassRow(
     icon: ImageVector,
     iconTint: Color,
     title: String,
@@ -622,15 +593,7 @@ private fun DeviceAccessRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(iconTint.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
-        }
+        OrionIconGlassTile(icon = icon, tint = iconTint, size = 40.dp)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -648,15 +611,14 @@ private fun DeviceAccessRow(
                 imageVector = Icons.Rounded.CheckCircle,
                 contentDescription = "$title granted",
                 tint = OrionStatusVerified,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
-        OutlinedButton(
+        OrionLiquidSecondaryButton(
             onClick = onClick,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(1.dp, if (granted) colors.outline else OrionPrimaryCyan),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            modifier = Modifier.height(48.dp)
+            accentColor = if (granted) colors.outline else OrionPrimaryCyan,
+            cornerRadius = 12.dp,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
         ) {
             Text(
                 text = if (granted) "Manage" else "Grant",

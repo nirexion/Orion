@@ -7,7 +7,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,13 +47,9 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -73,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -83,11 +79,14 @@ import com.example.orion.ui.OrionAgentViewModel
 import com.example.ui.components.OrionAssistantBadge
 import com.example.ui.components.OrionEmblemIcon
 import com.example.ui.components.OrionEnergyOrb
+import com.example.ui.components.OrionGlassDivider
 import com.example.ui.components.OrionGlassPanel
+import com.example.ui.components.OrionIconGlassTile
+import com.example.ui.components.OrionLiquidButton
+import com.example.ui.components.OrionLiquidSecondaryButton
+import com.example.ui.components.OrionStatusBadge
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.OrionElectricBlue
-import com.example.ui.theme.OrionPrimaryCyan
-import com.example.ui.theme.OrionSecondaryViolet
+import com.example.ui.theme.LocalOrionIsDark
 import com.example.ui.theme.OrionStatusError
 import com.example.ui.theme.OrionStatusVerified
 import com.example.ui.theme.OrionStatusWarning
@@ -106,6 +105,7 @@ fun OrionHomeScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isDark = LocalOrionIsDark.current
     val mcpState by viewModel.mcpState.collectAsStateWithLifecycle()
     val orbState by viewModel.orbState.collectAsStateWithLifecycle()
     val overlayState by viewModel.overlayState.collectAsStateWithLifecycle()
@@ -131,7 +131,7 @@ fun OrionHomeScreen(
     fun copyEndpointUrl() {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Orion MCP Endpoint", mcpState.effectiveConnectorUrl))
-        viewModel.showToast("Copied MCP URL.")
+        viewModel.showToast("Endpoint URL copied.")
     }
 
     fun openOverlaySettings() {
@@ -161,39 +161,41 @@ fun OrionHomeScreen(
         }
     val hasActiveAiClient = connectedClientCount > 0
     val isServerListening = mcpState.isRunning || mcpState.isPublicBridgeLive
+
     val statusText = when {
-        mcpState.emergencyStopped -> "Emergency Stopped"
+        mcpState.emergencyStopped -> "Stopped"
         mcpState.isPaused -> "Paused"
-        hasActiveAiClient -> "$connectedClientCount AI connected • Live"
-        mcpState.isPublicBridgeLive -> "MCP Ready • Public HTTPS"
-        mcpState.isRunning -> "MCP Ready • Port ${mcpState.port}"
-        accSnap.isConnected -> "Accessibility ready • Bridge off"
-        else -> "Standby • Tap orb to start"
+        hasActiveAiClient -> "$connectedClientCount live"
+        mcpState.isPublicBridgeLive -> "Live"
+        mcpState.isRunning -> "Listening"
+        else -> "Offline"
     }
     val statusColor = when {
         mcpState.emergencyStopped -> OrionStatusError
         mcpState.isPaused -> OrionStatusWarning
-        hasActiveAiClient -> OrionStatusVerified
-        isServerListening || accSnap.isConnected -> OrionPrimaryCyan
+        hasActiveAiClient || isServerListening -> OrionStatusVerified
         else -> colors.onSurfaceVariant
     }
+
+    val subtleBorder = if (isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.08f)
+    val hairlineDivider = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 600.dp),
+                .widthIn(max = 580.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // 1. TOP BAR
+            // 1. Minimal editorial header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -201,95 +203,83 @@ fun OrionHomeScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable(onClick = onOpenConnections)
                         .padding(vertical = 4.dp, horizontal = 2.dp)
                         .testTag("home_header_status_button")
                 ) {
                     OrionEmblemIcon(
-                        size = 42.dp,
+                        size = 34.dp,
                         glowColor = when {
-                            hasActiveAiClient -> OrionStatusVerified
-                            isServerListening -> OrionPrimaryCyan
-                            else -> colors.outline
+                            mcpState.emergencyStopped -> OrionStatusError
+                            mcpState.isPaused -> OrionStatusWarning
+                            hasActiveAiClient || isServerListening -> OrionStatusVerified
+                            else -> Color(0xFF9AA2B1)
                         }
                     )
-                    Column {
-                        Text(
-                            text = "Orion Bridge",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = colors.onBackground
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(statusColor)
-                            )
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = statusColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    Text(
+                        text = "Orion",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.4).sp
+                        ),
+                        color = colors.onBackground
+                    )
                 }
 
-                IconButton(
-                    onClick = onOpenConnections,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("home_open_connections_button")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
+                    OrionStatusBadge(text = statusText, color = statusColor)
+                    IconButton(
+                        onClick = onOpenConnections,
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(OrionSecondaryViolet.copy(alpha = 0.22f))
-                            .border(1.dp, OrionSecondaryViolet.copy(alpha = 0.55f), CircleShape),
-                        contentAlignment = Alignment.Center
+                            .size(48.dp)
+                            .testTag("home_open_connections_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Hub,
-                            contentDescription = "Manage AI Connections",
-                            tint = colors.onBackground,
-                            modifier = Modifier.size(19.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isDark) Color.White.copy(alpha = 0.07f)
+                                    else Color.Black.copy(alpha = 0.05f)
+                                )
+                                .border(0.75.dp, subtleBorder, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Hub,
+                                contentDescription = "Connections",
+                                tint = colors.onBackground,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            // Optional Play Immediate Update banner
+            // Optional Play Update banner
             AnimatedVisibility(visible = inAppUpdate.showHomeRecoveryBanner) {
                 OrionGlassPanel(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 10.dp),
-                    isHighlighted = true,
-                    cornerRadius = 16.dp,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(top = 12.dp),
+                    cornerRadius = 18.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = "Update ready",
-                            tint = OrionPrimaryCyan
-                        )
+                        OrionIconGlassTile(icon = Icons.Rounded.SystemUpdate, size = 36.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Update Ready",
+                                text = "Update available",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.onSurface
                             )
@@ -301,13 +291,11 @@ fun OrionHomeScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Button(
+                        OrionLiquidButton(
                             onClick = { viewModel.launchImmediateAppUpdateNow() },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = OrionElectricBlue),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("home_update_now_button")
+                            cornerRadius = 12.dp,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("home_update_now_button")
                         ) {
                             Text("Update", style = MaterialTheme.typography.labelSmall)
                         }
@@ -315,369 +303,328 @@ fun OrionHomeScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            // 2. Machined Power Dial stage
+            Spacer(modifier = Modifier.height(18.dp))
+            OrionEnergyOrb(
+                state = orbState,
+                size = 116.dp,
+                onClick = { viewModel.toggleMcpServer() },
+                modifier = Modifier.testTag("home_hero_orb")
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = when {
+                    mcpState.emergencyStopped -> "Bridge stopped"
+                    mcpState.isPaused -> "Bridge paused"
+                    hasActiveAiClient -> "Bridge is active"
+                    isServerListening -> "Ready to connect"
+                    else -> "Bridge is offline"
+                },
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.5).sp
+                ),
+                color = colors.onBackground,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = when {
+                    hasActiveAiClient -> "$connectedClientCount assistant${if (connectedClientCount == 1) "" else "s"} connected"
+                    isServerListening -> "Point ChatGPT, Claude, or Gemini to this address"
+                    else -> "Tap the dial or Start Bridge to listen on this device"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
 
-            // 2. HERO COMMAND CARD (Orb + Live Endpoint Copy + Real Counters + Controls)
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // 3. Smoked-glass control deck
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
                 isHighlighted = isServerListening || hasActiveAiClient,
-                cornerRadius = 26.dp,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp)
+                accentColor = if (hasActiveAiClient) OrionStatusVerified else Color(0xFFE4E7EE),
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(16.dp)
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                // Monospace endpoint row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (isDark) Color.Black.copy(alpha = 0.28f)
+                            else Color.Black.copy(alpha = 0.04f)
+                        )
+                        .border(0.75.dp, subtleBorder, RoundedCornerShape(14.dp))
+                        .clickable(onClick = ::copyEndpointUrl)
+                        .padding(horizontal = 14.dp)
+                        .testTag("home_copy_endpoint_chip"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OrionEnergyOrb(
-                        state = orbState,
-                        size = 142.dp,
-                        onClick = { viewModel.toggleMcpServer() },
-                        modifier = Modifier.testTag("home_hero_orb")
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Text(
-                        text = when {
-                            mcpState.emergencyStopped -> "Bridge Halted"
-                            hasActiveAiClient -> "Autonomous Bridge Live"
-                            isServerListening -> "Listening for Official AI"
-                            else -> "MCP Device Bridge"
-                        },
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.onBackground,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = when {
-                            hasActiveAiClient -> "Official AI executing live device operations"
-                            isServerListening -> "Zero in-app chat • Direct MCP 2025-06-18 bridge"
-                            else -> "Connect ChatGPT, Claude, or Gemini to Android"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // 1-tap Monospace Endpoint Copy Chip
-                    Surface(
-                        onClick = ::copyEndpointUrl,
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceVariant.copy(alpha = 0.65f),
-                        border = BorderStroke(
-                            1.dp,
-                            (if (isServerListening) OrionPrimaryCyan else colors.outline).copy(alpha = 0.45f)
-                        ),
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("home_copy_endpoint_chip")
-                    ) {
-                        Row(
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    mcpState.emergencyStopped -> OrionStatusError
+                                    mcpState.isPaused -> OrionStatusWarning
+                                    isServerListening -> OrionStatusVerified
+                                    else -> colors.onSurfaceVariant.copy(alpha = 0.55f)
+                                }
+                            )
+                    )
+                    Text(
+                        text = mcpState.effectiveConnectorUrl,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy endpoint URL",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Hairline 3-column stat strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CleanMetricCell(value = "$toolCount", label = "Tools", modifier = Modifier.weight(1f))
+                    Box(modifier = Modifier.width(0.75.dp).height(26.dp).background(hairlineDivider))
+                    CleanMetricCell(value = "$connectedClientCount", label = "Clients", modifier = Modifier.weight(1f))
+                    Box(modifier = Modifier.width(0.75.dp).height(26.dp).background(hairlineDivider))
+                    CleanMetricCell(value = "${mcpState.totalToolCalls}", label = "Calls", modifier = Modifier.weight(1f))
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Monochrome primary controls
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!mcpState.isRunning) {
+                        OrionLiquidButton(
+                            onClick = { viewModel.startMcpServer(dockFloatingOrb = true) },
+                            cornerRadius = 16.dp,
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isServerListening) OrionStatusVerified else colors.onSurfaceVariant)
-                            )
-                            Text(
-                                text = mcpState.effectiveConnectorUrl,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = if (isServerListening) OrionStatusVerified else colors.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = "Copy MCP Endpoint URL",
-                                tint = OrionPrimaryCyan,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Live Metric Strip (100% real runtime values)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        HeroMetricCell(
-                            label = "TOOLS",
-                            value = "$toolCount",
-                            accent = OrionPrimaryCyan,
-                            modifier = Modifier.weight(1f)
-                        )
-                        HeroMetricCell(
-                            label = "AI LIVE",
-                            value = "$connectedClientCount",
-                            accent = if (hasActiveAiClient) OrionStatusVerified else colors.onSurfaceVariant,
-                            modifier = Modifier.weight(1f)
-                        )
-                        HeroMetricCell(
-                            label = "CALLS",
-                            value = "${mcpState.totalToolCalls}",
-                            accent = if (mcpState.totalToolCalls > 0) OrionSecondaryViolet else colors.onSurfaceVariant,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Primary Controls
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (!mcpState.isRunning) {
-                            Button(
-                                onClick = { viewModel.startMcpServer(dockFloatingOrb = true) },
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = OrionElectricBlue),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("home_start_mcp_button")
-                            ) {
-                                Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Start MCP Bridge", maxLines = 1, style = MaterialTheme.typography.labelLarge)
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = { viewModel.toggleMcpPauseResume() },
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, OrionStatusWarning),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("home_pause_mcp_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (mcpState.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                    contentDescription = null,
-                                    tint = OrionStatusWarning,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (mcpState.isPaused) "Resume" else "Pause", color = OrionStatusWarning)
-                            }
-                            Button(
-                                onClick = { viewModel.triggerMcpEmergencyStop() },
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = OrionStatusError),
-                                modifier = Modifier
-                                    .weight(1.1f)
-                                    .height(48.dp)
-                                    .testTag("home_emergency_stop_button")
-                            ) {
-                                Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("STOP", maxLines = 1)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { showScopeDrawer = !showScopeDrawer },
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, if (showScopeDrawer) OrionPrimaryCyan else colors.outline),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("home_toggle_scope_controls")
+                                .weight(1f)
+                                .testTag("home_start_mcp_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Layers,
-                                contentDescription = "Work Scope",
-                                tint = OrionPrimaryCyan,
+                                imageVector = Icons.Rounded.PowerSettingsNew,
+                                contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Start Bridge",
+                                maxLines = 1,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                    } else {
+                        OrionLiquidSecondaryButton(
+                            onClick = { viewModel.toggleMcpPauseResume() },
+                            cornerRadius = 16.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("home_pause_mcp_button")
+                        ) {
+                            Icon(
+                                imageVector = if (mcpState.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (mcpState.isPaused) "Resume" else "Pause",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        OrionLiquidButton(
+                            onClick = { viewModel.triggerMcpEmergencyStop() },
+                            accentStart = Color(0xFFE11D48),
+                            accentEnd = OrionStatusError,
+                            cornerRadius = 16.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_emergency_stop_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.StopCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Stop",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                            )
                         }
                     }
 
-                    AnimatedVisibility(visible = showScopeDrawer) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 12.dp)
+                    OrionLiquidSecondaryButton(
+                        onClick = { showScopeDrawer = !showScopeDrawer },
+                        accentColor = if (showScopeDrawer) colors.onBackground else colors.outline,
+                        cornerRadius = 16.dp,
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("home_toggle_scope_controls")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = "Work scope",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = showScopeDrawer) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 14.dp)
+                    ) {
+                        OrionGlassDivider()
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Work scope",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "Autonomous Work Scope",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            OrionLiquidSecondaryButton(
+                                onClick = { viewModel.setWorkScopeEntireScreen() },
+                                cornerRadius = 12.dp,
+                                modifier = Modifier.weight(1f)
                             ) {
-                                OutlinedButton(
-                                    onClick = { viewModel.setWorkScopeEntireScreen() },
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (!mcpState.isAppScoped) OrionPrimaryCyan else colors.outline
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Entire Device", maxLines = 1, style = MaterialTheme.typography.labelSmall)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.refreshInstalledAppsList()
-                                        onOpenAppPickerSheet()
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (mcpState.isAppScoped) OrionPrimaryCyan else colors.outline
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = if (mcpState.isAppScoped) mcpState.targetAppLabel else "Pin App",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Fullscreen,
+                                    contentDescription = null,
+                                    tint = if (!mcpState.isAppScoped) colors.onSurface else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Full device",
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (!mcpState.isAppScoped) colors.onSurface else colors.onSurfaceVariant
+                                )
+                            }
+                            OrionLiquidSecondaryButton(
+                                onClick = {
+                                    viewModel.refreshInstalledAppsList()
+                                    onOpenAppPickerSheet()
+                                },
+                                cornerRadius = 12.dp,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Apps,
+                                    contentDescription = null,
+                                    tint = if (mcpState.isAppScoped) colors.onSurface else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (mcpState.isAppScoped) mcpState.targetAppLabel else "Pin app",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (mcpState.isAppScoped) colors.onSurface else colors.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 3. DEVICE READINESS STRIP (Real OS Permission/Capability Checks)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ReadinessPill(
-                    icon = Icons.Rounded.AccessibilityNew,
-                    label = "Access",
-                    isReady = accSnap.isConnected,
-                    onClick = ::openAccessibilitySettings,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_readiness_accessibility")
-                )
-                ReadinessPill(
-                    icon = Icons.Rounded.Layers,
-                    label = "Overlay",
-                    isReady = hasOverlayPermission,
-                    onClick = ::openOverlaySettings,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_readiness_overlay")
-                )
-                ReadinessPill(
-                    icon = Icons.Rounded.Visibility,
-                    label = "Vision",
-                    isReady = visionState.isLiveMediaProjectionActive,
-                    onClick = onOpenVision,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_readiness_vision")
-                )
-            }
-
-            // Pending approval alert banner (real safety gate)
+            // Pending approval alert banner
             AnimatedVisibility(visible = mcpState.pendingApproval != null) {
                 val pending = mcpState.pendingApproval
                 if (pending != null) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = OrionStatusWarning.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, OrionStatusWarning.copy(alpha = 0.6f)),
+                    OrionGlassPanel(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 12.dp)
+                            .padding(top = 14.dp),
+                        isHighlighted = true,
+                        accentColor = OrionStatusWarning,
+                        cornerRadius = 20.dp,
+                        contentPadding = PaddingValues(16.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "${pending.clientName} requested ${pending.toolName}",
-                                style = MaterialTheme.typography.titleSmall,
+                                text = "Approval needed · ${pending.clientName}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = OrionStatusWarning
                             )
                             Text(
-                                text = pending.reason,
+                                text = "${pending.toolName}: ${pending.reason}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurface
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OrionLiquidButton(
                                     onClick = { viewModel.resolvePendingApproval(true) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = OrionStatusVerified),
+                                    accentStart = Color(0xFF16A34A),
+                                    accentEnd = OrionStatusVerified,
+                                    cornerRadius = 14.dp,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
                                         .testTag("home_approve_mcp_button")
-                                ) { Text("Approve") }
-                                OutlinedButton(
+                                ) { Text("Approve", style = MaterialTheme.typography.labelLarge) }
+                                OrionLiquidSecondaryButton(
                                     onClick = { viewModel.resolvePendingApproval(false) },
-                                    border = BorderStroke(1.dp, OrionStatusError),
+                                    accentColor = OrionStatusError,
+                                    cornerRadius = 14.dp,
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
                                         .testTag("home_deny_mcp_button")
-                                ) { Text("Deny", color = OrionStatusError) }
+                                ) { Text("Deny", color = OrionStatusError, style = MaterialTheme.typography.labelLarge) }
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
-            // 4. OFFICIAL AI CONNECTORS (1-tap MCP Setup for ChatGPT, Claude, Gemini)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Official AI Connectors",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.onSurfaceVariant
-                )
-                Text(
-                    text = "MCP 2025-06-18",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = OrionPrimaryCyan
-                )
-            }
+            // 4. Assistants grouped smoked-glass list
+            SectionHeader("Assistants")
             Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
+            OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                cornerRadius = 22.dp,
+                contentPadding = PaddingValues(vertical = 4.dp)
             ) {
-                AiConnectorTarget.entries.forEach { target ->
+                AiConnectorTarget.entries.forEachIndexed { index, target ->
                     val providerKey = when (target) {
                         AiConnectorTarget.CHATGPT -> "OPENAI"
                         AiConnectorTarget.CLAUDE -> "ANTHROPIC"
@@ -689,344 +636,311 @@ fun OrionHomeScreen(
                         it.clientName.contains(target.displayName, ignoreCase = true) ||
                             it.clientName.contains(providerKey, ignoreCase = true)
                     }
-                    val badgeText = when {
+                    val rowStatus = when {
                         isConnected -> "Connected"
                         mcpState.isRunning -> "Ready"
                         else -> "Setup"
                     }
-                    val badgeColor = when {
+                    val rowStatusColor = when {
                         isConnected -> OrionStatusVerified
-                        mcpState.isRunning -> OrionPrimaryCyan
                         else -> colors.onSurfaceVariant
                     }
-                    OrionGlassPanel(
+
+                    if (index > 0) {
+                        OrionGlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    }
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
+                            .clickable { onOpenConnectorSheet(target) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
                             .testTag("home_connector_${target.name.lowercase()}"),
-                        isHighlighted = isConnected,
-                        cornerRadius = 18.dp,
-                        contentPadding = PaddingValues(vertical = 12.dp, horizontal = 8.dp),
-                        onClick = { onOpenConnectorSheet(target) }
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OrionAssistantBadge(name = target.displayName, size = 36.dp)
+                        OrionAssistantBadge(name = target.displayName, size = 36.dp)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = target.displayName,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.onSurface,
-                                maxLines = 1
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.onSurface
                             )
                             Text(
-                                text = badgeText,
+                                text = if (isConnected) "Authorized for tool calls" else "Configure MCP connector",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = badgeColor,
-                                maxLines = 1
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isConnected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(OrionStatusVerified)
+                                )
+                            }
+                            Text(
+                                text = rowStatus,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isConnected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = rowStatusColor
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(13.dp)
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
-            // 5. ACTIVE EXECUTION TELEMETRY BANNER (Taps into Executions tab)
+            // 5. Device Access grouped strip
+            SectionHeader("Device access")
+            Spacer(modifier = Modifier.height(8.dp))
             OrionGlassPanel(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("home_agent_active_banner"),
-                isHighlighted = mcpState.isRunning || mcpState.activeToolName != null,
+                modifier = Modifier.fillMaxWidth(),
                 cornerRadius = 20.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-                onClick = onOpenAgent
+                contentPadding = PaddingValues(0.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
+                    AccessSegment(
+                        icon = Icons.Rounded.AccessibilityNew,
+                        label = "Access",
+                        isReady = accSnap.isConnected,
+                        onClick = ::openAccessibilitySettings,
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(
-                                (if (mcpState.isRunning) OrionStatusVerified else OrionPrimaryCyan)
-                                    .copy(alpha = 0.16f)
-                            )
-                            .border(
-                                1.dp,
-                                (if (mcpState.isRunning) OrionStatusVerified else OrionPrimaryCyan)
-                                    .copy(alpha = 0.5f),
-                                CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Security,
-                            contentDescription = null,
-                            tint = if (mcpState.isRunning) OrionStatusVerified else OrionPrimaryCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = when {
-                                mcpState.emergencyStopped -> "Bridge Emergency Stopped"
-                                mcpState.activeToolName != null -> "Executing ${mcpState.activeToolName}"
-                                hasActiveAiClient -> "${mcpState.totalToolCalls} executions • $connectedClientCount AI live"
-                                mcpState.isRunning -> "Autonomy L${mcpState.autonomyLevel} • ${mcpState.scopeDisplayLabel}"
-                                else -> "Autonomy L${mcpState.autonomyLevel} • $toolCount tools ready"
-                            },
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = mcpState.lastStatusMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
-                        contentDescription = "Open Executions Monitor",
-                        tint = OrionPrimaryCyan,
-                        modifier = Modifier.size(16.dp)
+                            .weight(1f)
+                            .testTag("home_readiness_accessibility")
+                    )
+                    Box(modifier = Modifier.width(0.75.dp).height(34.dp).background(hairlineDivider))
+                    AccessSegment(
+                        icon = Icons.Rounded.Layers,
+                        label = "Overlay",
+                        isReady = hasOverlayPermission,
+                        onClick = ::openOverlaySettings,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_readiness_overlay")
+                    )
+                    Box(modifier = Modifier.width(0.75.dp).height(34.dp).background(hairlineDivider))
+                    AccessSegment(
+                        icon = Icons.Rounded.Visibility,
+                        label = "Screen",
+                        isReady = visionState.isLiveMediaProjectionActive,
+                        onClick = onOpenVision,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_readiness_vision")
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
-            // 6. QUICK DEVICE DIAGNOSTICS
-            Row(
+            // 6. Controls & Tools grouped list
+            SectionHeader("Controls")
+            Spacer(modifier = Modifier.height(8.dp))
+            OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                cornerRadius = 22.dp,
+                contentPadding = PaddingValues(vertical = 4.dp)
             ) {
-                QuickOpGlassCard(
+                ControlListRow(
+                    icon = Icons.Rounded.Security,
+                    title = "Activity monitor",
+                    subtitle = when {
+                        mcpState.activeToolName != null -> "Running ${mcpState.activeToolName}"
+                        mcpState.isRunning -> "Autonomy L${mcpState.autonomyLevel} · ${mcpState.scopeDisplayLabel}"
+                        else -> "Autonomy L${mcpState.autonomyLevel} · $toolCount tools"
+                    },
+                    onClick = onOpenAgent,
+                    modifier = Modifier.testTag("home_agent_active_banner")
+                )
+                OrionGlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                ControlListRow(
+                    icon = Icons.Rounded.Terminal,
+                    title = "MCP inspector",
+                    subtitle = "Browse schema and test tool calls",
+                    onClick = onOpenInspectorSheet,
+                    modifier = Modifier.testTag("home_open_inspector_button")
+                )
+                OrionGlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                ControlListRow(
+                    icon = Icons.Rounded.Description,
+                    title = "Audit logs",
+                    subtitle = "${mcpState.recentCalls.size} recorded events",
+                    onClick = onOpenAuditSheet,
+                    modifier = Modifier.testTag("home_open_audit_button")
+                )
+                OrionGlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                ControlListRow(
                     icon = Icons.Rounded.Speed,
-                    iconTint = OrionPrimaryCyan,
-                    label = "Check\nDevice",
+                    title = "Run device check",
+                    subtitle = "Verify battery, network, and OS state",
                     onClick = { viewModel.runLiveDeviceStatusCheck() },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_action_device_check")
+                    modifier = Modifier.testTag("quick_action_device_check")
                 )
-                QuickOpGlassCard(
+                OrionGlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                ControlListRow(
                     icon = Icons.Rounded.Tune,
-                    iconTint = OrionStatusVerified,
-                    label = "Device\nControls",
+                    title = "Check system controls",
+                    subtitle = "Read volume, brightness, and toggles",
                     onClick = { viewModel.runDeviceControlsCheck() },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_action_device_controls")
+                    modifier = Modifier.testTag("quick_action_device_controls")
                 )
-                QuickOpGlassCard(
+                OrionGlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                ControlListRow(
                     icon = Icons.Rounded.Visibility,
-                    iconTint = OrionSecondaryViolet,
-                    label = "Inspect\nScreen",
+                    title = "Inspect current screen",
+                    subtitle = "Refresh accessibility snapshot",
                     onClick = {
                         viewModel.refreshScreenObservation(requestVisualFrame = true)
                         onOpenVision()
                     },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_action_summarize_screen")
+                    modifier = Modifier.testTag("quick_action_summarize_screen")
                 )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onOpenInspectorSheet,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, colors.outline),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("home_open_inspector_button")
-                ) {
-                    Icon(Icons.Rounded.Terminal, contentDescription = null, tint = OrionPrimaryCyan, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("MCP Inspector", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = onOpenAuditSheet,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, colors.outline),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("home_open_audit_button")
-                ) {
-                    Icon(Icons.Rounded.Description, contentDescription = null, tint = OrionSecondaryViolet, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Audit Logs", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 7. FLOATING STOP ORB TOGGLE (Crisp vector icon — no duplicate hero art)
-            OrionGlassPanel(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("home_floating_mini_orb"),
-                isHighlighted = overlayState.isRunning,
-                cornerRadius = 18.dp,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                onClick = {
-                    if (!hasOverlayPermission) {
-                        openOverlaySettings()
-                    } else {
-                        viewModel.toggleFloatingOverlay()
-                    }
-                }
-            ) {
+                OrionGlassDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (!hasOverlayPermission) openOverlaySettings()
+                            else viewModel.toggleFloatingOverlay()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("home_floating_mini_orb"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val accent = if (overlayState.isRunning) OrionStatusVerified else OrionPrimaryCyan
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.16f))
-                            .border(1.5.dp, accent.copy(alpha = 0.65f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.RadioButtonChecked,
-                            contentDescription = "Floating STOP orb",
-                            tint = accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    OrionIconGlassTile(
+                        icon = Icons.Rounded.RadioButtonChecked,
+                        tint = if (overlayState.isRunning) OrionStatusVerified else Color(0xFFE4E7EE),
+                        size = 36.dp,
+                        cornerRadius = 11.dp
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (overlayState.isRunning) "Floating STOP Orb Active" else "Enable Floating STOP Orb",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            text = "Floating stop control",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                             color = colors.onSurface
                         )
                         Text(
-                            text = if (!hasOverlayPermission) {
-                                "Tap to grant Display Over Other Apps permission"
-                            } else if (overlayState.isRunning) {
-                                "Shows live AI tool calls & Emergency STOP over any app"
-                            } else {
-                                "Dock a live execution monitor over other apps"
-                            },
+                            text = if (!hasOverlayPermission) "Requires overlay permission"
+                            else if (overlayState.isRunning) "Docked over other apps"
+                            else "Quick emergency stop over any app",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = (if (overlayState.isRunning) OrionStatusVerified else colors.outline).copy(alpha = 0.18f),
-                        border = BorderStroke(
-                            1.dp,
-                            (if (overlayState.isRunning) OrionStatusVerified else colors.outline).copy(alpha = 0.55f)
-                        )
-                    ) {
-                        Text(
-                            text = if (overlayState.isRunning) "ON" else "OFF",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (overlayState.isRunning) OrionStatusVerified else colors.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
+                    OrionStatusBadge(
+                        text = if (overlayState.isRunning) "ON" else "OFF",
+                        color = if (overlayState.isRunning) OrionStatusVerified else colors.onSurfaceVariant
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(22.dp))
         }
     }
 }
 
 @Composable
-private fun HeroMetricCell(
-    label: String,
+private fun SectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp
+        ),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+    )
+}
+
+@Composable
+private fun CleanMetricCell(
     value: String,
-    accent: Color,
+    label: String,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    Column(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(
-            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = JetBrainsMonoFontFamily
-                ),
-                color = accent,
-                maxLines = 1
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
-        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = JetBrainsMonoFontFamily
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
     }
 }
 
 @Composable
-private fun ReadinessPill(
+private fun AccessSegment(
     icon: ImageVector,
     label: String,
     isReady: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tint = if (isReady) OrionStatusVerified else OrionStatusWarning
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = tint.copy(alpha = 0.11f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.45f)),
-        modifier = modifier.height(48.dp)
+    val dotColor = if (isReady) OrionStatusVerified else OrionStatusWarning
+    Column(
+        modifier = modifier
+            .height(68.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = "$label ${if (isReady) "granted" else "setup needed"}",
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(19.dp)
+        )
+        Spacer(modifier = Modifier.height(6.dp))
         Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = "$label ${if (isReady) "ready" else "needs setup"}",
-                tint = tint,
-                modifier = Modifier.size(15.dp)
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
             )
-            Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = if (isReady) OrionStatusVerified else MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1035,47 +949,44 @@ private fun ReadinessPill(
 }
 
 @Composable
-private fun QuickOpGlassCard(
+private fun ControlListRow(
     icon: ImageVector,
-    iconTint: Color,
-    label: String,
+    title: String,
+    subtitle: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    OrionGlassPanel(
-        modifier = modifier.height(90.dp),
-        cornerRadius = 18.dp,
-        contentPadding = PaddingValues(8.dp),
-        onClick = onClick
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(iconTint.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label.replace("\n", " "),
-                    tint = iconTint,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
+        OrionIconGlassTile(icon = icon, size = 36.dp, cornerRadius = 11.dp)
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+            contentDescription = null,
+            tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+            modifier = Modifier.size(13.dp)
+        )
     }
 }

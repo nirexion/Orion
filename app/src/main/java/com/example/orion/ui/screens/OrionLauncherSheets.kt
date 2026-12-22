@@ -125,10 +125,12 @@ fun AiConnectorSetupBottomSheet(
         viewModel.showToast("Copied $label.")
     }
 
+    val isDarkSheet = com.example.ui.theme.LocalOrionIsDark.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = if (isDarkSheet) Color(0xF212141A) else Color(0xF8FFFFFF),
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
@@ -372,8 +374,8 @@ fun AiConnectorSetupBottomSheet(
                     },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = OrionElectricBlue,
-                        contentColor = Color.White
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier.weight(1f).height(48.dp)
                 ) {
@@ -409,10 +411,12 @@ fun InstalledAppPickerBottomSheet(
         }
     }
 
+    val isDarkPicker = com.example.ui.theme.LocalOrionIsDark.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = if (isDarkPicker) Color(0xF212141A) else Color(0xF8FFFFFF),
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
@@ -560,10 +564,12 @@ fun McpServerSettingsBottomSheet(
         mutableStateOf(ScreenshotRetentionPolicy.fromCode(prefs.screenshotRetentionPolicy))
     }
 
+    val isDarkSettings = com.example.ui.theme.LocalOrionIsDark.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = if (isDarkSettings) Color(0xF212141A) else Color(0xF8FFFFFF),
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
@@ -705,8 +711,8 @@ fun McpServerSettingsBottomSheet(
                 },
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = OrionElectricBlue,
-                    contentColor = Color.White
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -815,8 +821,8 @@ fun McpServerSettingsBottomSheet(
                                 onClick = { viewModel.launchImmediateAppUpdateNow() },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = OrionElectricBlue,
-                                    contentColor = Color.White
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -856,10 +862,12 @@ fun OperationalAuditBottomSheet(
 
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
+    val isDarkAudit = com.example.ui.theme.LocalOrionIsDark.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = if (isDarkAudit) Color(0xF212141A) else Color(0xF8FFFFFF),
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(

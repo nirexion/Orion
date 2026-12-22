@@ -1,7 +1,6 @@
 package com.example.orion.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,14 +22,11 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,14 +35,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.orion.ui.OrionAgentViewModel
+import com.example.ui.components.OrionGlassDivider
 import com.example.ui.components.OrionGlassPanel
-import com.example.ui.theme.OrionElectricBlue
+import com.example.ui.components.OrionIconGlassTile
+import com.example.ui.components.OrionLiquidButton
+import com.example.ui.components.OrionLiquidSecondaryButton
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalOrionIsDark
 import com.example.ui.theme.OrionPrimaryCyan
 import com.example.ui.theme.OrionSecondaryViolet
 import com.example.ui.theme.OrionStatusError
@@ -60,6 +61,7 @@ fun OrionMemoryScreen(
     viewModel: OrionAgentViewModel,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalOrionIsDark.current
     val logs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val filter by viewModel.activityFilter.collectAsStateWithLifecycle()
     val memories by viewModel.memoryFacts.collectAsStateWithLifecycle()
@@ -91,33 +93,36 @@ fun OrionMemoryScreen(
                 .widthIn(max = 640.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = "Memory & Audit",
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.onBackground
-            )
+            Column {
+                Text(
+                    text = "Logs",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.onBackground
+                )
+                Text(
+                    text = "SQLCipher encrypted · Zero local chat history",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
 
-            // Zero Local Chat History + SQLCipher note
+            // Security attestation glass banner
             OrionGlassPanel(
                 modifier = Modifier.fillMaxWidth(),
                 isHighlighted = true,
-                cornerRadius = 20.dp,
+                accentColor = OrionStatusVerified,
+                cornerRadius = 22.dp,
                 contentPadding = PaddingValues(14.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = OrionStatusVerified,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    OrionIconGlassTile(icon = Icons.Rounded.Shield, tint = OrionStatusVerified, size = 40.dp)
                     Text(
-                        text = "Encrypted with SQLCipher & Android Keystore. Stores operational guardrails and audit events only — zero local chat transcripts.",
+                        text = "Encrypted with SQLCipher & Android Keystore. Stores operational guardrails and audit events only — zero local chat history.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
+                        color = colors.onSurface
                     )
                 }
             }
@@ -130,53 +135,60 @@ fun OrionMemoryScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.Storage, contentDescription = null, tint = OrionSecondaryViolet, modifier = Modifier.size(18.dp))
+                    OrionIconGlassTile(icon = Icons.Rounded.Storage, tint = OrionSecondaryViolet, size = 34.dp)
                     Text(
                         text = "Guardrails (${memories.size})",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.onSurface
+                        color = colors.onBackground
                     )
                 }
-                OutlinedButton(
+                OrionLiquidSecondaryButton(
                     onClick = { showAddRule = !showAddRule },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, colors.outline),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("memory_add_rule_button")
+                    accentColor = OrionSecondaryViolet,
+                    cornerRadius = 14.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("memory_add_rule_button")
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = OrionSecondaryViolet, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Add Rule", style = MaterialTheme.typography.labelSmall)
+                    Text("Add Rule", style = MaterialTheme.typography.labelSmall, color = colors.onSurface)
                 }
             }
 
             AnimatedVisibility(visible = showAddRule) {
                 OrionGlassPanel(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 18.dp,
-                    contentPadding = PaddingValues(14.dp)
+                    cornerRadius = 22.dp,
+                    contentPadding = PaddingValues(16.dp)
                 ) {
                     OutlinedTextField(
                         value = ruleTitle,
                         onValueChange = { ruleTitle = it },
                         label = { Text("Rule Title") },
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = ruleContent,
-                        onValueChange = { ruleContent = it },
-                        label = { Text("Safety or Recovery Instruction") },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.onBackground.copy(alpha = 0.45f),
+                            unfocusedBorderColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Button(
+                    OutlinedTextField(
+                        value = ruleContent,
+                        onValueChange = { ruleContent = it },
+                        label = { Text("Safety or recovery instruction") },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.onBackground.copy(alpha = 0.45f),
+                            unfocusedBorderColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OrionLiquidButton(
                         onClick = {
                             if (ruleTitle.isNotBlank() && ruleContent.isNotBlank()) {
                                 viewModel.addManualMemoryNote(ruleTitle.trim(), ruleContent.trim())
@@ -185,20 +197,20 @@ fun OrionMemoryScreen(
                                 showAddRule = false
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = OrionElectricBlue),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) { Text("Save Rule") }
+                        cornerRadius = 14.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save rule", style = MaterialTheme.typography.labelLarge) }
                 }
             }
 
             if (memories.isNotEmpty()) {
                 OrionGlassPanel(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 20.dp,
-                    contentPadding = PaddingValues(12.dp)
+                    cornerRadius = 22.dp,
+                    contentPadding = PaddingValues(14.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        memories.take(15).forEach { fact ->
+                        memories.take(15).forEachIndexed { idx, fact ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -206,7 +218,7 @@ fun OrionMemoryScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = fact.title,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.onSurface
                                     )
                                     Text(
@@ -226,6 +238,9 @@ fun OrionMemoryScreen(
                                     )
                                 }
                             }
+                            if (idx < memories.take(15).lastIndex) {
+                                OrionGlassDivider()
+                            }
                         }
                     }
                 }
@@ -235,7 +250,7 @@ fun OrionMemoryScreen(
             Text(
                 text = "Operational Audit (${filteredLogs.size})",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.onSurface
+                color = colors.onBackground
             )
 
             Row(
@@ -245,10 +260,16 @@ fun OrionMemoryScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 filters.forEach { f ->
-                    FilterChip(
+                    val accent = when (f) {
+                        "ERROR" -> OrionStatusError
+                        "VERIFIED" -> OrionStatusVerified
+                        else -> OrionPrimaryCyan
+                    }
+                    LiquidSelectablePill(
+                        label = f,
                         selected = filter == f,
+                        accent = accent,
                         onClick = { viewModel.setActivityFilter(f) },
-                        label = { Text(f) },
                         modifier = Modifier.testTag("memory_filter_$f")
                     )
                 }
@@ -257,8 +278,8 @@ fun OrionMemoryScreen(
             if (filteredLogs.isEmpty()) {
                 OrionGlassPanel(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 18.dp,
-                    contentPadding = PaddingValues(14.dp)
+                    cornerRadius = 20.dp,
+                    contentPadding = PaddingValues(16.dp)
                 ) {
                     Text(
                         text = "No audit events recorded for filter '$filter'.",
@@ -267,7 +288,7 @@ fun OrionMemoryScreen(
                     )
                 }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     filteredLogs.take(35).forEach { log ->
                         val accent = when {
                             log.eventType.contains("ERROR") || log.eventType.contains("FAIL") || log.eventType.contains("STOP") -> OrionStatusError
@@ -276,8 +297,9 @@ fun OrionMemoryScreen(
                         }
                         OrionGlassPanel(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 16.dp,
-                            contentPadding = PaddingValues(12.dp)
+                            accentColor = accent,
+                            cornerRadius = 20.dp,
+                            contentPadding = PaddingValues(14.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -285,7 +307,10 @@ fun OrionMemoryScreen(
                             ) {
                                 Text(
                                     text = "${log.componentName} • ${log.eventType}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = JetBrainsMonoFontFamily
+                                    ),
                                     color = accent
                                 )
                                 Text(
@@ -294,7 +319,7 @@ fun OrionMemoryScreen(
                                     color = colors.onSurfaceVariant
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(5.dp))
                             Text(
                                 text = log.summary,
                                 style = MaterialTheme.typography.bodySmall,
@@ -304,7 +329,7 @@ fun OrionMemoryScreen(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = log.evidencePayload.take(180),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                     color = colors.onSurfaceVariant
                                 )
                             }
@@ -313,7 +338,7 @@ fun OrionMemoryScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
