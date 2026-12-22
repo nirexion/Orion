@@ -626,16 +626,16 @@ class OrionTaskOrchestrator(
             when {
                 isColabVerificationCell -> {
                     plannedSteps = SpikeAutonomousWorkflow.buildColabVerificationTestPlan(spikeConfig.colabNotebookUrl)
-                    reasoningText = "Google Colab verification workflow (${plannedSteps.size} steps): open Colab, connect runtime, insert harmless Python test cell, and verify output or traceback."
-                    providerLabel = "Colab UI Automation + ${providerConfig.displayName}"
+                    reasoningText = "Preview template (${plannedSteps.size} steps): open Colab, connect runtime, run harmless Python check, and verify output. Nothing has executed yet."
+                    providerLabel = "Colab Template Preview"
                 }
                 SpikeAutonomousWorkflow.isSpikeMission(cleanObjective) -> {
                     plannedSteps = SpikeAutonomousWorkflow.buildSpikeMissionPlan(
                         colabNotebookUrl = spikeConfig.colabNotebookUrl,
                         driveRootPath = spikeConfig.driveRootPath
                     )
-                    reasoningText = "SPIKE LLM Development workflow (${plannedSteps.size} steps) via visible Google Colab UI with original-weights protection locked."
-                    providerLabel = "SPIKE Workflow + ${providerConfig.displayName}"
+                    reasoningText = "Preview template (${plannedSteps.size} steps) for SPIKE Colab inspection with weight-protection locked. Nothing has executed yet."
+                    providerLabel = "SPIKE Template Preview"
                 }
                 else -> {
                     val response = reasoningEngine.planMission(
@@ -662,6 +662,15 @@ class OrionTaskOrchestrator(
                 activeReasoningProviderLabel = providerLabel
             )
         }
+    }
+
+    fun clearDraftPlan() {
+        _commandCenterState.value = _commandCenterState.value.copy(
+            draftPlanMissionGoal = "",
+            draftPlannedSteps = emptyList(),
+            plannedNextAction = "Awaiting task or MCP request",
+            aiReasoningSummary = "Draft preview cleared."
+        )
     }
 
     fun authorizeAndLaunchDraftMission(

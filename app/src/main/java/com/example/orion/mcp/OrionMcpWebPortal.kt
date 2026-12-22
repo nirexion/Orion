@@ -170,8 +170,8 @@ object OrionMcpWebPortal {
                     <span class="badge $statusClass" id="liveBadge">$statusLabel</span>
                   </div>
                   <p class="sub">
-                    Production Android Model Context Protocol (MCP ${OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION}) server &amp; live web console.
-                    Connect ChatGPT Custom Connectors (OAuth 2.1 + PKCE S256), Claude, Gemini, or SPIKE directly to this device.
+                    Zero-chat Android Model Context Protocol (MCP ${OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION}) bridge &amp; live web console.
+                    Connect official ChatGPT (OAuth 2.1 + PKCE S256), Claude, or Gemini directly to execute autonomous device operations.
                   </p>
                   <div class="stats">
                     <div class="stat">
@@ -205,7 +205,7 @@ object OrionMcpWebPortal {
                     </div>
                     <div class="ep">
                       <div>
-                        <div class="ep-label">MCP Streamable HTTP Endpoint (ChatGPT / Claude / Gemini / SPIKE)</div>
+                        <div class="ep-label">MCP Streamable HTTP Endpoint (ChatGPT / Claude / Gemini)</div>
                         <div class="ep-url" id="epMcp">$safeMcpUrl</div>
                       </div>
                       <button class="btn-ghost" type="button" data-copy="$safeMcpUrl">Copy</button>

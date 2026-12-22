@@ -35,10 +35,10 @@ data class OverlayBridgeState(
     val selectedModelDisplay: String = "MCP • ChatGPT / Claude / Gemini",
     val activeProviderId: String = "MCP",
     val activeProfile: String = "AUTONOMOUS",
-    val serverThreadPointer: String = "Scope: Entire Screen (Any Work)",
-    val chatHistoryPolicyLabel: String = "Native AI Chat History Only (Zero Local DB)",
-    val taskStatusText: String = "MCP Standby • Start server to connect AI chats",
-    val lastMiniChatReply: String = "ChatGPT, Claude, or Gemini commands appear here live. Tap STOP anytime.",
+    val serverThreadPointer: String = "Scope: Entire Device (All Apps)",
+    val chatHistoryPolicyLabel: String = "Bridge Only • Zero In-App Chat • Zero Local DB",
+    val taskStatusText: String = "MCP Standby • Start bridge to accept AI calls",
+    val lastMiniChatReply: String = "Live executions from ChatGPT, Gemini, or Claude appear here. Tap STOP anytime.",
     val isLoopActive: Boolean = false,
     val isPaused: Boolean = false,
     val hasPendingApproval: Boolean = false,
@@ -143,12 +143,12 @@ class OrionOverlayService : Service() {
 
         val container = FrameLayout(this)
 
-        // 1. Collapsed Draggable ORION Floating STOP Orb (58dp)
+        // 1. Collapsed Draggable ORION Floating Cosmic Orb (60dp)
         val orbFrame = FrameLayout(this).apply {
-            val sizePx = dp(58)
+            val sizePx = dp(60)
             layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
-            background = createOrbDrawable(Color.parseColor("#FF38E8B0"))
-            elevation = dp(12).toFloat()
+            background = createOrbDrawable(Color.parseColor("#FF38BDF8"))
+            elevation = dp(16).toFloat()
         }
 
         val orbStack = LinearLayout(this).apply {
@@ -160,15 +160,15 @@ class OrionOverlayService : Service() {
             )
         }
         val orbTitle = TextView(this).apply {
-            text = "ORION"
-            setTextColor(Color.parseColor("#FFF5F8FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            text = "✦"
+            setTextColor(Color.parseColor("#FFE0F2FE"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         }
         val orbSub = TextView(this).apply {
-            text = "MCP"
-            setTextColor(Color.parseColor("#FF38E8B0"))
+            text = "ORION"
+            setTextColor(Color.parseColor("#FF38BDF8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f)
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
@@ -178,8 +178,8 @@ class OrionOverlayService : Service() {
         orbStack.addView(orbSub)
         orbFrame.addView(orbStack)
 
-        pulseAnimator = ValueAnimator.ofFloat(0.96f, 1.05f).apply {
-            duration = 1500L
+        pulseAnimator = ValueAnimator.ofFloat(0.95f, 1.05f).apply {
+            duration = 1600L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
@@ -224,10 +224,10 @@ class OrionOverlayService : Service() {
                         setExpandedMode(true)
                     } else {
                         val screenWidth = resources.displayMetrics.widthPixels
-                        currentParams.x = if (currentParams.x + dp(29) < screenWidth / 2) {
+                        currentParams.x = if (currentParams.x + dp(30) < screenWidth / 2) {
                             dp(10)
                         } else {
-                            (screenWidth - dp(68)).coerceAtLeast(dp(10))
+                            (screenWidth - dp(70)).coerceAtLeast(dp(10))
                         }
                         runCatching { wm.updateViewLayout(container, currentParams) }
                     }
@@ -238,22 +238,24 @@ class OrionOverlayService : Service() {
         }
         collapsedOrbView = orbFrame
 
-        // 2. Expanded Obsidian-Glass Floating STOP & MCP Telemetry Card
+        // 2. Expanded Cosmic Glass Floating AI Overlay Card
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(14), dp(14), dp(14), dp(14))
             background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
+                GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
-                    Color.parseColor("#F505070E"),
-                    Color.parseColor("#F50F1420")
+                    Color.parseColor("#F5040712"),
+                    Color.parseColor("#F50C1428"),
+                    Color.parseColor("#F5131E3A")
                 )
             ).apply {
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.parseColor("#885B9BFF"))
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), Color.parseColor("#AA38BDF8"))
             }
-            layoutParams = FrameLayout.LayoutParams(dp(304), FrameLayout.LayoutParams.WRAP_CONTENT)
+            elevation = dp(18).toFloat()
+            layoutParams = FrameLayout.LayoutParams(dp(312), FrameLayout.LayoutParams.WRAP_CONTENT)
         }
 
         val headerRow = LinearLayout(this).apply {
@@ -261,13 +263,13 @@ class OrionOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val titleView = TextView(this).apply {
-            text = "ORION • LIVE MCP HUD"
-            setTextColor(Color.parseColor("#FF5B9BFF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            text = "✦ Orion"
+            setTextColor(Color.parseColor("#FFF4F7FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val collapseBtn = createActionChip("Dock Orb", "#FF8C9AB5", marginEndDp = 0) {
+        val collapseBtn = createActionChip("Minimize", "#FF94A3C4", marginEndDp = 0) {
             setExpandedMode(false)
         }
         headerRow.addView(titleView)
@@ -418,9 +420,10 @@ class OrionOverlayService : Service() {
     private fun createOrbDrawable(strokeColor: Int): GradientDrawable = GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
         intArrayOf(
-            Color.parseColor("#FF3A6BFF"),
-            Color.parseColor("#FF193C9C"),
-            Color.parseColor("#FF05070E")
+            Color.parseColor("#FF38BDF8"),
+            Color.parseColor("#FF3B82F6"),
+            Color.parseColor("#FF6D28D9"),
+            Color.parseColor("#FF0C1428")
         )
     ).apply {
         shape = GradientDrawable.OVAL

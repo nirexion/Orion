@@ -134,16 +134,17 @@ object OrionSafetyPolicyEvaluator {
         isReadOnlyTool: Boolean,
         isSensitiveAction: Boolean,
         toolName: String,
-        targetSummary: String
+        targetSummary: String,
+        requireApprovalForSensitive: Boolean = true
     ): Triple<Boolean, Boolean, String> {
-        if (isReadOnlyTool) {
+        if (isReadOnlyTool && !isSensitiveAction) {
             return Triple(true, false, "Read-only observation allowed at ${autonomyLevel.shortLabel}.")
         }
         return when (autonomyLevel) {
             AutonomyLevel.LEVEL_0_OBSERVE_ONLY -> Triple(
                 false,
                 false,
-                "BLOCKED by ${autonomyLevel.title}: '$toolName' modifies device state, which is disabled in Observe Only mode."
+                "BLOCKED by ${autonomyLevel.title}: '$toolName' ${if (isSensitiveAction) "accesses sensitive device data" else "modifies device state"}, which is disabled in Observe Only mode."
             )
             AutonomyLevel.LEVEL_1_ASSISTED -> Triple(
                 true,
@@ -153,7 +154,7 @@ object OrionSafetyPolicyEvaluator {
             AutonomyLevel.LEVEL_2_CONTROLLED,
             AutonomyLevel.LEVEL_3_TRUSTED_WORKFLOWS,
             AutonomyLevel.LEVEL_4_ADVANCED_AUTONOMY -> {
-                if (isSensitiveAction) {
+                if (isSensitiveAction && requireApprovalForSensitive) {
                     Triple(
                         true,
                         true,

@@ -240,6 +240,96 @@ class OrionPreferencesStore(private val context: Context) {
         )
     }
 
+    /**
+     * Eagerly migrates any pre-upgrade plaintext DataStore keys into AES-256-GCM
+     * Keystore-encrypted `enc_<name>` entries and removes the plaintext copies
+     * in a single atomic transaction. Safe to call repeatedly on startup.
+     */
+    suspend fun migrateLegacyPlaintextEntries() {
+        val stringKeys = listOf(
+            Keys.SELECTED_MODEL_ID,
+            Keys.SELECTED_PROFILE,
+            Keys.SAFETY_POLICY,
+            Keys.BACKEND_GATEWAY_URL,
+            Keys.REASONING_PROVIDER_ID,
+            Keys.REASONING_MODEL_ID,
+            Keys.REASONING_ENDPOINT_URL,
+            Keys.CONVERSATION_OWNERSHIP_MODE,
+            Keys.OBSERVATION_CAPTURE_MODE,
+            Keys.SCREENSHOT_RETENTION_POLICY,
+            Keys.PROVIDER_CONVERSATION_ID,
+            Keys.LAST_PROVIDER_RESPONSE_ID,
+            Keys.COLAB_NOTEBOOK_URL,
+            Keys.SPIKE_DRIVE_ROOT_PATH,
+            Keys.MCP_ADDRESS_NAME,
+            Keys.MCP_PUBLIC_TUNNEL_URL,
+            Keys.MCP_SCOPE_MODE,
+            Keys.MCP_TARGET_APP_PACKAGE,
+            Keys.MCP_TARGET_APP_LABEL,
+            Keys.PEER_AI_MCP_SERVER_NAME,
+            Keys.PEER_AI_MCP_SERVER_URL,
+            Keys.THEME_MODE,
+            Keys.SPIKE_ENDPOINT_URL,
+            Keys.SPIKE_MODEL_ID
+        )
+        val booleanKeys = listOf(
+            Keys.AUTONOMOUS_OPERATOR_MODE,
+            Keys.VOICE_AUTO_SPEAK,
+            Keys.CLOUD_SYNC_ENABLED,
+            Keys.MEMORY_AUTO_CAPTURE,
+            Keys.ENABLE_STREAMING,
+            Keys.PRESERVE_WEIGHTS_LOCK,
+            Keys.MCP_PUBLIC_BRIDGE_ENABLED,
+            Keys.MCP_REQUIRE_APPROVAL_SENSITIVE,
+            Keys.ALLOW_EXTERNAL_SCREEN_TRANSMISSION
+        )
+        val intKeys = listOf(
+            Keys.MAX_RETRY_LIMIT,
+            Keys.MCP_SERVER_PORT,
+            Keys.AUTONOMY_LEVEL,
+            Keys.SPIKE_CONTEXT_TOKEN_LIMIT
+        )
+        val floatKeys = listOf(
+            Keys.VOICE_SPEECH_RATE,
+            Keys.VOICE_PITCH
+        )
+
+        context.orionDataStore.edit { prefs ->
+            stringKeys.forEach { key ->
+                val legacy = prefs[key] ?: return@forEach
+                if (prefs[encKey(key.name)] == null) {
+                    prefs.putEncryptedString(key, legacy)
+                } else {
+                    prefs.remove(key)
+                }
+            }
+            booleanKeys.forEach { key ->
+                val legacy = prefs[key] ?: return@forEach
+                if (prefs[encKey(key.name)] == null) {
+                    prefs.putEncryptedBoolean(key, legacy)
+                } else {
+                    prefs.remove(key)
+                }
+            }
+            intKeys.forEach { key ->
+                val legacy = prefs[key] ?: return@forEach
+                if (prefs[encKey(key.name)] == null) {
+                    prefs.putEncryptedInt(key, legacy)
+                } else {
+                    prefs.remove(key)
+                }
+            }
+            floatKeys.forEach { key ->
+                val legacy = prefs[key] ?: return@forEach
+                if (prefs[encKey(key.name)] == null) {
+                    prefs.putEncryptedFloat(key, legacy)
+                } else {
+                    prefs.remove(key)
+                }
+            }
+        }
+    }
+
     suspend fun setReasoningProvider(
         providerId: String,
         modelId: String,

@@ -239,10 +239,12 @@ class OrionMcpServerService : Service() {
             it.copy(
                 isRunning = false,
                 activeSessionsCount = 0,
+                connectedClients = emptyList(),
+                lastConnectedClient = "Awaiting ChatGPT, Claude, or Gemini connector",
                 activeToolName = null,
                 publicBridgeStatus = PublicBridgeStatus.OFFLINE,
-                publicBridgeMessage = "ORION MCP Server stopped.",
-                lastStatusMessage = "ORION MCP Server stopped."
+                publicBridgeMessage = "ORION MCP Bridge stopped.",
+                lastStatusMessage = "ORION MCP Bridge stopped."
             )
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -300,8 +302,8 @@ class OrionMcpServerService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("ORION MCP Server Active")
+            .setSmallIcon(com.example.R.drawable.ic_stat_orion_bridge)
+            .setContentTitle("Orion MCP Bridge Active")
             .setContentText(contentText)
             .setOngoing(true)
             .setContentIntent(openIntent)

@@ -58,6 +58,7 @@ class AndroidMcpToolExecutor(
     private val actionEngine = OrionActionEngine(context)
     private val verificationEngine = OrionVerificationEngine()
     private val peerAiBridge = OrionPeerAiMcpBridge()
+    private val deviceOps = OrionDeviceOperationsExecutor(context)
     private val autonomousWorkflowRunner = OrionAutonomousMcpWorkflowRunner { stepTool, stepArgs, caller ->
         dispatchTool(stepTool, stepArgs, caller)
     }
@@ -257,36 +258,175 @@ class AndroidMcpToolExecutor(
                     return errorResult(clientName, toolName, "DENIED BY USER: navigate_device($nav) was not approved.")
                 }
                 val service = OrionAccessibilityStateBus.getActiveService()
-                val resultText = when (nav) {
-                    "home" -> {
-                        val ok = service?.executeGlobalNavigation(
-                            AccessibilityService.GLOBAL_ACTION_HOME,
-                            "Home"
-                        )?.success == true
-                        if (ok) "Navigated to Android Home screen." else "Accessibility service not active — enable ORION Accessibility first."
+                val (globalAction, label) = when (nav) {
+                    "home" -> AccessibilityService.GLOBAL_ACTION_HOME to "Home"
+                    "recents" -> AccessibilityService.GLOBAL_ACTION_RECENTS to "Recents"
+                    "notifications" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS to "Notifications"
+                    "quick_settings" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS to "Quick Settings"
+                    "lock_screen" -> {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                            AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN to "Lock Screen"
+                        } else {
+                            return errorResult(clientName, toolName, "lock_screen requires Android 9+ (API 28).")
+                        }
                     }
-                    "recents" -> {
-                        val ok = service?.executeGlobalNavigation(
-                            AccessibilityService.GLOBAL_ACTION_RECENTS,
-                            "Recents"
-                        )?.success == true
-                        if (ok) "Opened Android Recent Apps." else "Accessibility service not active — enable ORION Accessibility first."
+                    "screenshot" -> {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                            AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT to "Screenshot"
+                        } else {
+                            return errorResult(clientName, toolName, "screenshot requires Android 9+ (API 28).")
+                        }
                     }
-                    else -> {
-                        val ok = service?.executeGlobalNavigation(
-                            AccessibilityService.GLOBAL_ACTION_BACK,
-                            "Back"
-                        )?.success == true
-                        if (ok) "Triggered Android Back navigation." else "Accessibility service not active — enable ORION Accessibility first."
-                    }
+                    else -> AccessibilityService.GLOBAL_ACTION_BACK to "Back"
                 }
-                val ok = !resultText.contains("not active")
+                val ok = service?.executeGlobalNavigation(globalAction, label)?.success == true
+                val resultText = if (ok) {
+                    "Triggered Android global action: $label."
+                } else {
+                    "Accessibility service not active — enable ORION Accessibility first."
+                }
                 recordAudit(clientName, toolName, if (ok) "VERIFIED" else "ERROR", resultText)
                 McpToolResult(
                     content = listOf(mapOf("type" to "text", "text" to resultText)),
                     isError = !ok
                 )
             }
+            "double_tap_element" -> {
+                val label = listOf("target_text", "text", "label")
+                    .firstNotNullOfOrNull { (arguments[it] as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                    .orEmpty()
+                val step = PlannedMissionStep(
+                    stepOrder = 1,
+                    title = "Double-tap ${label.ifBlank { "element" }}",
+                    rationale = "MCP double_tap_element from $clientName",
+                    actionType = ComputerUseActionType.CLICK_NODE,
+                    targetLabel = label,
+                    targetResourceId = (arguments["resource_id"] as? String).orEmpty().trim(),
+                    fallbackX = (arguments["x"] as? Number)?.toFloat(),
+                    fallbackY = (arguments["y"] as? Number)?.toFloat()
+                )
+                val first = handleValidatedStep(clientName, toolName, step)
+                if (first.isError) first else {
+                    delay(120L)
+                    handleValidatedStep(clientName, toolName, step)
+                }
+            }
+            "open_system_settings" -> deviceOps.handleOpenSystemSettings(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "get_device_controls" -> {
+                val json = deviceOps.getDeviceControlsJson()
+                recordAudit(clientName, toolName, "VERIFIED", "Returned battery, screen, ringer & volume telemetry.")
+                McpToolResult(content = listOf(mapOf("type" to "text", "text" to json)), isError = false)
+            }
+            "set_volume" -> deviceOps.handleSetVolume(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "set_ringer_mode" -> deviceOps.handleSetRingerMode(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "get_clipboard" -> deviceOps.handleGetClipboard(
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "set_clipboard" -> deviceOps.handleSetClipboard(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "share_content" -> deviceOps.handleShareContent(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "set_alarm" -> deviceOps.handleSetAlarm(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "set_timer" -> deviceOps.handleSetTimer(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "open_camera" -> deviceOps.handleOpenCamera(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "open_dialer" -> deviceOps.handleOpenDialer(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "compose_sms" -> deviceOps.handleComposeSms(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "compose_email" -> deviceOps.handleComposeEmail(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "create_calendar_event" -> deviceOps.handleCreateCalendarEvent(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
+            "open_maps" -> deviceOps.handleOpenMaps(
+                arguments = arguments,
+                clientName = clientName,
+                autonomy = autonomy,
+                requireApprovalForSensitive = requireApprovalForSensitive(),
+                awaitApproval = { reason, summary -> awaitHumanApproval(clientName, toolName, reason, summary) },
+                recordAudit = { caller, tool, status, summary -> recordAudit(caller, tool, status, summary) }
+            )
             else -> errorResult(clientName, toolName, "Unknown ORION MCP tool: $toolName")
         }
     }

@@ -37,6 +37,15 @@ data class McpPendingApproval(
     val targetSummary: String
 )
 
+data class ConnectedMcpClientSnapshot(
+    val sessionId: String,
+    val clientName: String,
+    val protocolVersion: String,
+    val authMode: String, // "OAuth 2.1", "Bearer", "Native API Loop"
+    val lastSeenAtMs: Long,
+    val requestCount: Int
+)
+
 data class McpServerRuntimeState(
     val isRunning: Boolean = false,
     val isPaused: Boolean = false,
@@ -50,6 +59,7 @@ data class McpServerRuntimeState(
     val publicBridgeMessage: String = "Configure a public HTTPS Gateway URL to expose ORION as a live internet website & MCP server.",
     val publicForwardedCount: Long = 0L,
     val activeSessionsCount: Int = 0,
+    val connectedClients: List<ConnectedMcpClientSnapshot> = emptyList(),
     val oauthActiveTokensCount: Int = 0,
     val oauthActiveClients: List<OrionMcpOAuthEngine.OAuthClientSnapshot> = emptyList(),
     val lastConnectedClient: String = "Awaiting ChatGPT, Claude, or Gemini connector",
@@ -59,7 +69,7 @@ data class McpServerRuntimeState(
     val targetAppPackage: String = "",
     val targetAppLabel: String = "",
     val autonomyLevel: Int = 2,
-    val lastStatusMessage: String = "Start the MCP Server to connect ChatGPT, SPIKE, Claude, or Gemini to Android.",
+    val lastStatusMessage: String = "Start the MCP Bridge to connect ChatGPT, Claude, or Gemini to Android.",
     val pendingApproval: McpPendingApproval? = null,
     val recentCalls: List<McpToolCallRecord> = emptyList(),
     val recentWireLogs: List<McpWireLogEntry> = emptyList()
@@ -219,6 +229,9 @@ object OrionMcpStateBus {
     var onRevokeAllOAuthTokensRequested: (() -> Unit)? = null
 
     @Volatile
+    var onClearSessionsRequested: (() -> Unit)? = null
+
+    @Volatile
     var onDisconnectPublicBridgeRequested: (() -> Unit)? = null
 
     fun update(transform: (McpServerRuntimeState) -> McpServerRuntimeState) {
@@ -281,11 +294,14 @@ object OrionMcpStateBus {
         pendingDeferred?.complete(false)
         pendingDeferred = null
         onRevokeAllOAuthTokensRequested?.invoke()
+        onClearSessionsRequested?.invoke()
         onDisconnectPublicBridgeRequested?.invoke()
         _state.value = _state.value.copy(
             emergencyStopped = true,
             isPaused = true,
             activeToolName = null,
+            activeSessionsCount = 0,
+            connectedClients = emptyList(),
             pendingApproval = null,
             oauthActiveTokensCount = 0,
             oauthActiveClients = emptyList(),
@@ -992,15 +1008,209 @@ class OrionMcpProtocolEngine(
             ),
             toolSpec(
                 name = "navigate_device",
-                description = "Trigger an Android system navigation action: back, home, or recents.",
+                description = "Trigger an Android system global action via AccessibilityService: back, home, recents, notifications, quick_settings, lock_screen (API 28+), or screenshot (API 28+).",
                 properties = mapOf(
                     "action" to mapOf(
                         "type" to "string",
-                        "enum" to listOf("back", "home", "recents"),
-                        "description" to "System navigation key."
+                        "enum" to listOf("back", "home", "recents", "notifications", "quick_settings", "lock_screen", "screenshot"),
+                        "description" to "System navigation or global action."
                     )
                 ),
                 required = listOf("action"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "double_tap_element",
+                description = "Double-tap a visible Android UI element by label/resource ID or fallback screen coordinate.",
+                properties = mapOf(
+                    "target_text" to mapOf("type" to "string", "description" to "Visible label to double-tap."),
+                    "resource_id" to mapOf("type" to "string", "description" to "Optional Android viewIdResourceName."),
+                    "x" to mapOf("type" to "number", "description" to "Optional fallback X coordinate."),
+                    "y" to mapOf("type" to "number", "description" to "Optional fallback Y coordinate.")
+                ),
+                required = emptyList(),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "open_system_settings",
+                description = "Open a specific Android Settings panel directly (general, wifi, bluetooth, display, sound, battery, apps, storage, location, accessibility, overlay, notifications, security, date).",
+                properties = mapOf(
+                    "section" to mapOf(
+                        "type" to "string",
+                        "enum" to listOf("general", "wifi", "bluetooth", "display", "sound", "battery", "apps", "storage", "location", "accessibility", "overlay", "notifications", "security", "date"),
+                        "description" to "Android Settings screen to open."
+                    )
+                ),
+                required = listOf("section"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "get_device_controls",
+                description = "Read real Android hardware/system state: battery percentage, charging status, screen interactive state, power save mode, ringer mode, and media/ring/alarm/notification volume percentages.",
+                properties = emptyMap(),
+                required = emptyList(),
+                readOnly = true,
+                destructive = false
+            ),
+            toolSpec(
+                name = "set_volume",
+                description = "Adjust Android volume percentage (0-100) for a stream: media, ring, alarm, or notification.",
+                properties = mapOf(
+                    "stream" to mapOf(
+                        "type" to "string",
+                        "enum" to listOf("media", "ring", "alarm", "notification"),
+                        "description" to "Audio stream to adjust."
+                    ),
+                    "percent" to mapOf(
+                        "type" to "integer",
+                        "description" to "Target volume percentage from 0 to 100."
+                    )
+                ),
+                required = listOf("stream", "percent"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "get_clipboard",
+                description = "Read text currently stored on the Android clipboard (requires approval in guarded autonomy levels; contents are redacted in audit logs).",
+                properties = emptyMap(),
+                required = emptyList(),
+                readOnly = true,
+                destructive = false
+            ),
+            toolSpec(
+                name = "set_clipboard",
+                description = "Write text directly to the Android clipboard for pasting into any app.",
+                properties = mapOf(
+                    "text" to mapOf("type" to "string", "description" to "Text content to copy to the Android clipboard.")
+                ),
+                required = listOf("text"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "share_content",
+                description = "Open the native Android Share sheet with text or a URL so any installed app can receive it.",
+                properties = mapOf(
+                    "text" to mapOf("type" to "string", "description" to "Text or URL to share."),
+                    "title" to mapOf("type" to "string", "description" to "Optional share sheet title or subject.")
+                ),
+                required = listOf("text"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "set_ringer_mode",
+                description = "Switch Android ringer mode between normal, vibrate, or silent (may require Do Not Disturb access for silent mode).",
+                properties = mapOf(
+                    "mode" to mapOf(
+                        "type" to "string",
+                        "enum" to listOf("normal", "vibrate", "silent"),
+                        "description" to "Target ringer mode."
+                    )
+                ),
+                required = listOf("mode"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "set_alarm",
+                description = "Set an Android alarm via the Clock app (uses SET_ALARM permission).",
+                properties = mapOf(
+                    "hour" to mapOf("type" to "integer", "description" to "Hour of day (0-23)."),
+                    "minute" to mapOf("type" to "integer", "description" to "Minute of hour (0-59, default 0)."),
+                    "message" to mapOf("type" to "string", "description" to "Optional alarm label."),
+                    "skip_ui" to mapOf("type" to "boolean", "description" to "When true, asks Clock app to create the alarm without showing UI.")
+                ),
+                required = listOf("hour"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "set_timer",
+                description = "Start a countdown timer in the Android Clock app.",
+                properties = mapOf(
+                    "seconds" to mapOf("type" to "integer", "description" to "Timer length in seconds (>0)."),
+                    "message" to mapOf("type" to "string", "description" to "Optional timer label."),
+                    "skip_ui" to mapOf("type" to "boolean", "description" to "When true, asks Clock app to start immediately.")
+                ),
+                required = listOf("seconds"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "open_camera",
+                description = "Open the Android Camera app in photo or video mode.",
+                properties = mapOf(
+                    "mode" to mapOf(
+                        "type" to "string",
+                        "enum" to listOf("photo", "video"),
+                        "description" to "Camera mode (default photo)."
+                    )
+                ),
+                required = emptyList(),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "open_dialer",
+                description = "Open the Android Phone dialer prefilled with a number (user places the call; sensitive action gated by approval).",
+                properties = mapOf(
+                    "phone_number" to mapOf("type" to "string", "description" to "Phone number to prefill.")
+                ),
+                required = listOf("phone_number"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "compose_sms",
+                description = "Open the Android SMS app with a prefilled draft (user must press Send; sensitive action gated by approval).",
+                properties = mapOf(
+                    "phone_number" to mapOf("type" to "string", "description" to "Recipient phone number."),
+                    "body" to mapOf("type" to "string", "description" to "Draft message body.")
+                ),
+                required = emptyList(),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "compose_email",
+                description = "Open the Android email app with a prefilled draft (user must press Send; sensitive action gated by approval).",
+                properties = mapOf(
+                    "to" to mapOf("type" to "string", "description" to "Recipient email address."),
+                    "subject" to mapOf("type" to "string", "description" to "Email subject."),
+                    "body" to mapOf("type" to "string", "description" to "Draft email body.")
+                ),
+                required = emptyList(),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "create_calendar_event",
+                description = "Open the Android Calendar app prefilled to create a new event.",
+                properties = mapOf(
+                    "title" to mapOf("type" to "string", "description" to "Event title."),
+                    "location" to mapOf("type" to "string", "description" to "Optional event location."),
+                    "description" to mapOf("type" to "string", "description" to "Optional event description."),
+                    "begin_ms" to mapOf("type" to "integer", "description" to "Optional start epoch timestamp in ms."),
+                    "end_ms" to mapOf("type" to "integer", "description" to "Optional end epoch timestamp in ms.")
+                ),
+                required = listOf("title"),
+                readOnly = false,
+                destructive = false
+            ),
+            toolSpec(
+                name = "open_maps",
+                description = "Open the Android Maps app at a search query or latitude/longitude coordinates.",
+                properties = mapOf(
+                    "query" to mapOf("type" to "string", "description" to "Place or address search query."),
+                    "lat" to mapOf("type" to "number", "description" to "Optional latitude."),
+                    "lng" to mapOf("type" to "number", "description" to "Optional longitude.")
+                ),
+                required = emptyList(),
                 readOnly = false,
                 destructive = false
             ),
@@ -1059,6 +1269,53 @@ class OrionMcpProtocolEngine(
                 destructive = false
             )
         )
+
+        enum class McpToolRiskTier(val label: String) {
+            READ("Read"),
+            ACTION("Action"),
+            SENSITIVE("Sensitive")
+        }
+
+        data class McpToolCatalogEntry(
+            val name: String,
+            val category: String,
+            val riskTier: McpToolRiskTier,
+            val description: String
+        )
+
+        private val sensitiveToolNames = setOf(
+            "get_clipboard",
+            "open_dialer",
+            "compose_sms",
+            "compose_email"
+        )
+
+        /**
+         * Single-source-of-truth live tool catalog derived straight from [buildToolDefinitions]
+         * so UI screens and diagnostics never drift from the actual MCP server schema.
+         */
+        fun getToolCatalog(): List<McpToolCatalogEntry> {
+            return buildToolDefinitions().map { spec ->
+                val name = spec["name"] as String
+                val description = spec["description"] as String
+                @Suppress("UNCHECKED_CAST")
+                val annotations = spec["annotations"] as? Map<String, Any>
+                val isReadOnly = annotations?.get("readOnlyHint") == true
+                val tier = when {
+                    name in sensitiveToolNames -> McpToolRiskTier.SENSITIVE
+                    isReadOnly -> McpToolRiskTier.READ
+                    else -> McpToolRiskTier.ACTION
+                }
+                val category = when (name) {
+                    "search", "fetch", "observe_screen", "get_accessibility_tree", "get_device_status", "get_installed_apps", "colab_inspect_state" -> "Observe"
+                    "tap_element", "long_press_element", "double_tap_element", "type_text", "swipe", "swipe_or_scroll", "press_back", "navigate_device" -> "Screen & UI"
+                    "get_device_controls", "set_volume", "set_ringer_mode", "open_system_settings", "get_clipboard", "set_clipboard", "share_content" -> "Device Controls"
+                    "open_app", "open_url", "set_alarm", "set_timer", "open_camera", "open_dialer", "compose_sms", "compose_email", "create_calendar_event", "open_maps" -> "Apps & Intents"
+                    else -> "Workflows & Peer"
+                }
+                McpToolCatalogEntry(name = name, category = category, riskTier = tier, description = description)
+            }
+        }
 
         private fun toolSpec(
             name: String,

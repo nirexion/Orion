@@ -101,6 +101,7 @@ class OrionMcpHttpServer(
         val sessionId: String,
         val clientName: String,
         val protocolVersion: String,
+        val authMode: String,
         val createdAtMs: Long,
         @Volatile var lastSeenAtMs: Long,
         @Volatile var requestCount: Int = 1
@@ -156,6 +157,11 @@ class OrionMcpHttpServer(
         OrionMcpStateBus.onRevokeAllOAuthTokensRequested = {
             oauthEngine.revokeAllTokens()
         }
+        OrionMcpStateBus.onClearSessionsRequested = {
+            sseStreams.values.forEach { runCatching { it.close() } }
+            sseStreams.clear()
+            sessions.clear()
+        }
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         serverScope = scope
@@ -194,6 +200,29 @@ class OrionMcpHttpServer(
             .filter { nowMs - it.value.lastSeenAtMs > SESSION_IDLE_TTL_MS && !sseStreams.containsKey(it.key) }
             .map { it.key }
         expired.forEach { sessions.remove(it) }
+    }
+
+    private fun syncSessionsToBus(lastClient: String? = null) {
+        val snapshots = sessions.values
+            .sortedByDescending { it.lastSeenAtMs }
+            .take(16)
+            .map {
+                ConnectedMcpClientSnapshot(
+                    sessionId = it.sessionId,
+                    clientName = it.clientName,
+                    protocolVersion = it.protocolVersion,
+                    authMode = it.authMode,
+                    lastSeenAtMs = it.lastSeenAtMs,
+                    requestCount = it.requestCount
+                )
+            }
+        OrionMcpStateBus.update {
+            it.copy(
+                activeSessionsCount = sessions.size,
+                connectedClients = snapshots,
+                lastConnectedClient = lastClient ?: it.lastConnectedClient
+            )
+        }
     }
 
     private fun checkRateLimit(clientKey: String, nowMs: Long = System.currentTimeMillis()): Int {
@@ -346,8 +375,9 @@ class OrionMcpHttpServer(
             pruneExpiredSessions()
             val runtime = OrionMcpStateBus.state.value
             val activeName = runtime.sanitizedAddressName
+            val toolCount = OrionMcpProtocolEngine.buildToolDefinitions().size
             val healthJson =
-                """{"status":"ok","server":"${OrionMcpProtocolEngine.SERVER_NAME}","addressName":"$activeName","version":"${OrionMcpProtocolEngine.SERVER_VERSION}","protocolVersion":"${OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION}","website":"$serverOrigin/","mcpEndpoint":"$serverOrigin/mcp","auth":["oauth2.1","bearer"],"autonomyLevel":${runtime.autonomyLevel},"activeSessions":${sessions.size},"oauthTokens":${oauthEngine.activeAccessTokenCount()}}"""
+                """{"status":"ok","server":"${OrionMcpProtocolEngine.SERVER_NAME}","addressName":"$activeName","version":"${OrionMcpProtocolEngine.SERVER_VERSION}","protocolVersion":"${OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION}","website":"$serverOrigin/","mcpEndpoint":"$serverOrigin/mcp","auth":["oauth2.1","bearer"],"toolCount":$toolCount,"autonomyLevel":${runtime.autonomyLevel},"activeSessions":${sessions.size},"oauthTokens":${oauthEngine.activeAccessTokenCount()}}"""
             logWire("GET", "/health", uaClient, "Public", 200, startedAtMs, "Health probe OK")
             return OutboundHttpResponse(
                 statusCode = 200,
@@ -475,6 +505,7 @@ class OrionMcpHttpServer(
                     existingSession.copy(
                         clientName = resolvedClient,
                         protocolVersion = resolvedVersion,
+                        authMode = authOutcome.authMode,
                         lastSeenAtMs = now,
                         requestCount = existingSession.requestCount + 1
                     )
@@ -483,16 +514,12 @@ class OrionMcpHttpServer(
                         sessionId = sessionId,
                         clientName = resolvedClient,
                         protocolVersion = resolvedVersion,
+                        authMode = authOutcome.authMode,
                         createdAtMs = now,
                         lastSeenAtMs = now
                     )
                 }
-                OrionMcpStateBus.update {
-                    it.copy(
-                        activeSessionsCount = sessions.size,
-                        lastConnectedClient = resolvedClient
-                    )
-                }
+                syncSessionsToBus(resolvedClient)
 
                 val acceptHeader = normalizedHeaders["accept"].orEmpty().lowercase()
                 val preferSseResponse = acceptHeader.contains("text/event-stream") &&
@@ -551,7 +578,7 @@ class OrionMcpHttpServer(
                 if (sid.isNotEmpty()) {
                     sessions.remove(sid)
                     sseStreams.remove(sid)?.let { runCatching { it.close() } }
-                    OrionMcpStateBus.update { it.copy(activeSessionsCount = sessions.size) }
+                    syncSessionsToBus()
                 }
                 logWire("DELETE", "/mcp", authOutcome.clientNameHint ?: uaClient, authOutcome.authMode, 204, startedAtMs, "Session terminated")
                 OutboundHttpResponse(
@@ -569,14 +596,21 @@ class OrionMcpHttpServer(
                 val existing = sessions[sessionId]
                 val clientLabel = existing?.clientName ?: authOutcome.clientNameHint ?: uaClient
                 val rpc = protocolEngine.handleJsonRpc(req.body, clientLabel)
-                if (rpc.negotiatedClientName != null && sessionId.isNotEmpty()) {
+                if (sessionId.isNotEmpty()) {
                     sessions[sessionId] = (existing ?: McpSessionInfo(
-                        sessionId,
-                        clientLabel,
-                        rpc.negotiatedProtocolVersion ?: "2024-11-05",
-                        now,
-                        now
-                    )).copy(clientName = rpc.negotiatedClientName, lastSeenAtMs = now)
+                        sessionId = sessionId,
+                        clientName = clientLabel,
+                        protocolVersion = rpc.negotiatedProtocolVersion ?: "2024-11-05",
+                        authMode = authOutcome.authMode,
+                        createdAtMs = now,
+                        lastSeenAtMs = now
+                    )).copy(
+                        clientName = rpc.negotiatedClientName ?: clientLabel,
+                        authMode = authOutcome.authMode,
+                        lastSeenAtMs = now,
+                        requestCount = (existing?.requestCount ?: 0) + 1
+                    )
+                    syncSessionsToBus(rpc.negotiatedClientName ?: clientLabel)
                 }
 
                 val sseOut = sseStreams[sessionId]
@@ -722,11 +756,16 @@ class OrionMcpHttpServer(
                     val now = System.currentTimeMillis()
                     val clientLabel = sessions[sessionId]?.clientName ?: authOutcome.clientNameHint ?: uaClient
                     val protoVer = sessions[sessionId]?.protocolVersion ?: OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION
-                    sessions[sessionId] = McpSessionInfo(sessionId, clientLabel, protoVer, now, now)
+                    sessions[sessionId] = McpSessionInfo(
+                        sessionId = sessionId,
+                        clientName = clientLabel,
+                        protocolVersion = protoVer,
+                        authMode = authOutcome.authMode,
+                        createdAtMs = now,
+                        lastSeenAtMs = now
+                    )
                     sseStreams[sessionId] = output
-                    OrionMcpStateBus.update {
-                        it.copy(activeSessionsCount = sessions.size, lastConnectedClient = clientLabel)
-                    }
+                    syncSessionsToBus(clientLabel)
                     logWire("GET", "/mcp", clientLabel, authOutcome.authMode, 200, startedAtMs, "Streamable HTTP SSE opened")
 
                     val header = buildString {
@@ -758,7 +797,7 @@ class OrionMcpHttpServer(
                     }
                     sseStreams.remove(sessionId)
                     sessions.remove(sessionId)
-                    OrionMcpStateBus.update { it.copy(activeSessionsCount = sessions.size) }
+                    syncSessionsToBus()
                 }
 
                 routePath == "/sse" && parsed.method == "GET" -> {
@@ -771,13 +810,12 @@ class OrionMcpHttpServer(
                         sessionId = sessionId,
                         clientName = clientLabel,
                         protocolVersion = "2024-11-05",
+                        authMode = authOutcome.authMode,
                         createdAtMs = now,
                         lastSeenAtMs = now
                     )
                     sseStreams[sessionId] = output
-                    OrionMcpStateBus.update {
-                        it.copy(activeSessionsCount = sessions.size, lastConnectedClient = clientLabel)
-                    }
+                    syncSessionsToBus(clientLabel)
                     logWire("GET", "/sse", clientLabel, authOutcome.authMode, 200, startedAtMs, "Legacy SSE stream opened")
 
                     val slugPrefix = parsed.path.removeSuffix("/sse").trimEnd('/')
@@ -809,7 +847,7 @@ class OrionMcpHttpServer(
                     }
                     sseStreams.remove(sessionId)
                     sessions.remove(sessionId)
-                    OrionMcpStateBus.update { it.copy(activeSessionsCount = sessions.size) }
+                    syncSessionsToBus()
                 }
             }
         } catch (_: Exception) {

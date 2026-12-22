@@ -1,23 +1,30 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+
+val LocalOrionIsDark = staticCompositionLocalOf { true }
 
 private val OrionDarkColorScheme = darkColorScheme(
     primary = OrionElectricBlue,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFF152854),
+    primaryContainer = Color(0xFF162A58),
     onPrimaryContainer = OrionPrimaryCyan,
     secondary = OrionSecondaryViolet,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFF1A2044),
-    onSecondaryContainer = Color(0xFFD2D8FF),
+    secondaryContainer = Color(0xFF241B4B),
+    onSecondaryContainer = Color(0xFFDDD6FE),
     tertiary = OrionStatusVerified,
-    onTertiary = Color(0xFF032117),
+    onTertiary = Color(0xFF022C22),
     background = OrionBackground,
     onBackground = OrionTextPrimary,
     surface = OrionSecondaryBackground,
@@ -25,7 +32,7 @@ private val OrionDarkColorScheme = darkColorScheme(
     surfaceVariant = OrionElevatedSurface,
     onSurfaceVariant = OrionTextSecondary,
     outline = OrionGlassBorder,
-    outlineVariant = Color(0x149CB8FF),
+    outlineVariant = Color(0x2260A5FA),
     error = OrionStatusError,
     onError = Color.White
 )
@@ -33,12 +40,12 @@ private val OrionDarkColorScheme = darkColorScheme(
 private val OrionLightColorScheme = lightColorScheme(
     primary = OrionLightPrimaryBlue,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDBE6FF),
-    onPrimaryContainer = Color(0xFF0F2666),
-    secondary = Color(0xFF4F46E5),
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = Color(0xFF6D28D9),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE5E7FF),
-    onSecondaryContainer = Color(0xFF1E1B5E),
+    secondaryContainer = Color(0xFFEDE9FE),
+    onSecondaryContainer = Color(0xFF4C1D95),
     tertiary = OrionStatusVerifiedLight,
     onTertiary = Color.White,
     background = OrionLightBackground,
@@ -53,6 +60,13 @@ private val OrionLightColorScheme = lightColorScheme(
     onError = Color.White
 )
 
+private val OrionShapes = Shapes(
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
+)
+
 @Composable
 fun OrionTheme(
     themeMode: String = "DARK",
@@ -64,11 +78,14 @@ fun OrionTheme(
         else -> true
     }
     val scheme = if (useDark) OrionDarkColorScheme else OrionLightColorScheme
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = Typography,
-        content = content
-    )
+    CompositionLocalProvider(LocalOrionIsDark provides useDark) {
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = Typography,
+            shapes = OrionShapes,
+            content = content
+        )
+    }
 }
 
 @Composable

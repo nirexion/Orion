@@ -203,6 +203,15 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     private val _spikeHealthResult = MutableStateFlow<SpikeHealthResult?>(null)
     val spikeHealthResult: StateFlow<SpikeHealthResult?> = _spikeHealthResult.asStateFlow()
 
+    private val _isRunningMcpAgent = MutableStateFlow(false)
+    val isRunningMcpAgent: StateFlow<Boolean> = _isRunningMcpAgent.asStateFlow()
+
+    private val _lastMcpAgentRun = MutableStateFlow<com.example.orion.mcp.McpAgentRunResult?>(null)
+    val lastMcpAgentRun: StateFlow<com.example.orion.mcp.McpAgentRunResult?> = _lastMcpAgentRun.asStateFlow()
+
+    private val _mcpAgentProgress = MutableStateFlow("")
+    val mcpAgentProgress: StateFlow<String> = _mcpAgentProgress.asStateFlow()
+
     private val _toastBanner = MutableStateFlow<String?>(null)
     val toastBanner: StateFlow<String?> = _toastBanner.asStateFlow()
 
@@ -283,6 +292,9 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), OrionOrbState.IDLE)
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { prefsStore.migrateLegacyPlaintextEntries() }
+        }
         refreshInstalledAppsList()
         OrionWorkflowRuntimeBus.attachController(workflowController)
 
@@ -363,7 +375,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                         selectedModelDisplay = mcp.lastConnectedClient,
                         activeProviderId = "MCP",
                         serverThreadPointer = "Scope: ${mcp.scopeDisplayLabel}",
-                        chatHistoryPolicyLabel = "Native AI Chat History Only (Zero Local DB)",
+                        chatHistoryPolicyLabel = "Bridge Only • Zero In-App Chat • Zero Local DB",
                         taskStatusText = statusLabel,
                         lastMiniChatReply = mcp.lastStatusMessage,
                         isLoopActive = mcp.isRunning && !mcp.isPaused && !mcp.emergencyStopped,
@@ -696,6 +708,91 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         _toastBanner.value = "Disconnected from Peer AI MCP Server."
     }
 
+    fun runAutonomousMcpTaskWithAi(
+        target: AiConnectorTarget,
+        goal: String,
+        apiKeyInput: String? = null
+    ) {
+        val cleanGoal = goal.trim()
+        if (cleanGoal.isEmpty()) {
+            _toastBanner.value = "Enter a task for ${target.displayName} to run on your device."
+            return
+        }
+        val provider = when (target) {
+            AiConnectorTarget.GEMINI -> BridgeProviderType.GEMINI
+            AiConnectorTarget.CHATGPT -> BridgeProviderType.OPENAI
+            AiConnectorTarget.CLAUDE -> BridgeProviderType.ANTHROPIC
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!apiKeyInput.isNullOrBlank()) {
+                val saved = credentialVault.saveApiKey(provider.id, apiKeyInput.trim())
+                if (!saved) {
+                    _toastBanner.value = "Android Keystore failed to save ${target.displayName} key."
+                    return@launch
+                }
+                _configuredProviders.value = credentialVault.listConfiguredProviders()
+            }
+            val key = credentialVault.getApiKey(provider.id).orEmpty()
+            val prefs = userPreferences.value
+            val modelId = if (prefs.reasoningProviderId.equals(provider.id, ignoreCase = true)) {
+                prefs.reasoningModelId.ifBlank { provider.defaultModel }
+            } else {
+                provider.defaultModel
+            }
+            val endpointUrl = if (prefs.reasoningProviderId.equals(provider.id, ignoreCase = true)) {
+                prefs.reasoningEndpointUrl.ifBlank { provider.defaultEndpoint }
+            } else {
+                provider.defaultEndpoint
+            }
+
+            _isRunningMcpAgent.value = true
+            _mcpAgentProgress.value = "Starting ${target.displayName} MCP loop…"
+            OrionMcpStateBus.clearEmergencyStop()
+
+            val executor = com.example.orion.mcp.AndroidMcpToolExecutor(
+                context = appContext,
+                dao = dao,
+                auditScope = viewModelScope,
+                requireApprovalForSensitive = { userPreferences.value.mcpRequireApprovalForSensitive },
+                preserveOriginalWeightsLock = { userPreferences.value.preserveOriginalWeightsLock },
+                autonomyLevelProvider = { AutonomyLevel.fromLevel(userPreferences.value.autonomyLevel) }
+            )
+            val loop = com.example.orion.mcp.OrionMcpAiAgentLoop(executor)
+            val res = loop.runAutonomousGoal(
+                provider = provider,
+                modelId = modelId,
+                endpointUrl = endpointUrl,
+                apiKey = key,
+                goal = cleanGoal,
+                maxTurns = AutonomyLevel.fromLevel(prefs.autonomyLevel).maxActionsPerWorkflow.coerceIn(1, 10),
+                onProgress = { msg -> _mcpAgentProgress.value = msg }
+            )
+            _lastMcpAgentRun.value = res
+            _isRunningMcpAgent.value = false
+            _mcpAgentProgress.value = ""
+            _toastBanner.value = if (res.ok) {
+                "${target.displayName} completed (${res.steps.size} MCP tool calls)."
+            } else {
+                res.errorMessage ?: "${target.displayName} autonomous MCP task stopped."
+            }
+        }
+    }
+
+    fun buildConnectorCliCommand(target: AiConnectorTarget): String {
+        val state = mcpState.value
+        val url = state.effectiveConnectorUrl
+        val serverKey = state.sanitizedAddressName
+        val token = _mcpPairingToken.value
+        return when (target) {
+            AiConnectorTarget.GEMINI ->
+                "gemini mcp add --transport http $serverKey $url --header \"Authorization: Bearer $token\""
+            AiConnectorTarget.CLAUDE ->
+                "claude mcp add --transport http $serverKey $url --header \"Authorization: Bearer $token\""
+            AiConnectorTarget.CHATGPT ->
+                "MCP URL: $url\nAuthorization: Bearer $token"
+        }
+    }
+
     fun buildConnectorConfigJson(target: AiConnectorTarget): String {
         val state = mcpState.value
         val url = state.effectiveConnectorUrl
@@ -924,6 +1021,18 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun setExecutionProfile(profile: String) {
+        val normalized = if (profile.equals("FLASH", ignoreCase = true)) "FLASH" else "PRO"
+        viewModelScope.launch(Dispatchers.IO) {
+            prefsStore.setSelectedProfile(normalized)
+            _toastBanner.value = if (normalized == "PRO") {
+                "Switched to Deep Mode (multi-step planning & verification)."
+            } else {
+                "Switched to Fast Mode (quick reactive execution)."
+            }
+        }
+    }
+
     fun probeExternalMcpConnectivity() {
         viewModelScope.launch {
             _isProbingExternalConnectivity.value = true
@@ -1002,28 +1111,132 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun hasActiveReasoningCredentials(overrideType: BridgeProviderType? = null): Boolean {
+        val cfg = buildActiveBridgeProviderConfig(overrideType)
+        return cfg.providerType.isLocalModel || !cfg.apiKey.isNullOrBlank()
+    }
+
+    fun clearDraftPlan() {
+        orchestrator.clearDraftPlan()
+    }
+
+    fun selectMissionForInspection(taskId: Long) {
+        _selectedMissionId.value = taskId
+    }
+
+    fun runLiveDeviceStatusCheck() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val executor = com.example.orion.mcp.AndroidMcpToolExecutor(
+                context = appContext,
+                dao = dao,
+                auditScope = viewModelScope,
+                requireApprovalForSensitive = { userPreferences.value.mcpRequireApprovalForSensitive },
+                preserveOriginalWeightsLock = { userPreferences.value.preserveOriginalWeightsLock },
+                autonomyLevelProvider = { AutonomyLevel.fromLevel(userPreferences.value.autonomyLevel) }
+            )
+            val result = executor.executeTool("get_device_status", emptyMap(), "Orion Local Check")
+            val text = result.content.mapNotNull { it["text"] as? String }.joinToString(" ").trim()
+            _toastBanner.value = if (!result.isError && text.isNotBlank()) {
+                "Device check: ${text.take(120)}"
+            } else {
+                "Device check completed with issues."
+            }
+        }
+    }
+
+    fun runDeviceControlsCheck() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val executor = com.example.orion.mcp.AndroidMcpToolExecutor(
+                context = appContext,
+                dao = dao,
+                auditScope = viewModelScope,
+                requireApprovalForSensitive = { userPreferences.value.mcpRequireApprovalForSensitive },
+                preserveOriginalWeightsLock = { userPreferences.value.preserveOriginalWeightsLock },
+                autonomyLevelProvider = { AutonomyLevel.fromLevel(userPreferences.value.autonomyLevel) }
+            )
+            val result = executor.executeTool("get_device_controls", emptyMap(), "Orion Controls Check")
+            val text = result.content.mapNotNull { it["text"] as? String }.joinToString(" ").trim()
+            _toastBanner.value = if (!result.isError && text.isNotBlank()) {
+                "Controls: ${text.take(140)}"
+            } else {
+                "Could not read device controls."
+            }
+        }
+    }
+
+    fun setRequireApprovalForSensitive(required: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = userPreferences.value
+            prefsStore.setMcpServerConfiguration(
+                port = prefs.mcpServerPort,
+                addressName = prefs.mcpAddressName,
+                publicTunnelUrl = prefs.mcpPublicTunnelUrl,
+                requireApprovalForSensitive = required
+            )
+            _toastBanner.value = if (required) {
+                "Approval gate enabled for sensitive device actions."
+            } else {
+                "Sensitive device actions follow Autonomy Level rules."
+            }
+        }
+    }
+
+    fun copyScreenContextToClipboard() {
+        val acc = accessibilitySnapshot.value
+        val vis = visionState.value
+        val sanitizedNodes = acc.nodes
+            .filter { !it.isPassword && (it.primaryLabel.isNotBlank() || it.viewIdResourceName.isNotBlank()) }
+            .take(40)
+            .joinToString("\n") { node ->
+                val bounds = "[${node.boundsLeft},${node.boundsTop},${node.boundsRight},${node.boundsBottom}]"
+                val label = node.primaryLabel.ifBlank { node.viewIdResourceName }
+                "- $label (${node.className.substringAfterLast('.')}) $bounds"
+            }
+        val contextText = buildString {
+            appendLine("ORION Android Screen Context")
+            appendLine("Foreground Package: ${acc.activePackageName.ifBlank { "unknown" }}")
+            appendLine("Accessibility Connected: ${acc.isConnected}")
+            if (sanitizedNodes.isNotBlank()) {
+                appendLine("UI Elements:")
+                appendLine(sanitizedNodes)
+            }
+            if (vis.latestOcrText.isNotBlank()) {
+                appendLine("OCR Text:")
+                appendLine(vis.latestOcrText.take(1500))
+            }
+        }.trim()
+        val cm = appContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("ORION Screen Context", contextText))
+        _toastBanner.value = "Copied sanitized screen context (${acc.nodes.size} nodes) to clipboard."
+    }
+
     fun launchAutonomousWorkflow(
         goal: String,
         providerOverride: BridgeProviderType? = null
-    ) {
+    ): Boolean {
         val clean = goal.trim()
         if (clean.isEmpty()) {
             _toastBanner.value = "Enter an automation goal first."
-            return
+            return false
         }
         val autonomy = AutonomyLevel.fromLevel(userPreferences.value.autonomyLevel)
         if (autonomy == AutonomyLevel.LEVEL_0_OBSERVE_ONLY) {
             _toastBanner.value = "Blocked by Level 0 (Observe Only). Raise Autonomy Level to run workflows."
-            return
+            return false
         }
         val cfg = buildActiveBridgeProviderConfig(providerOverride)
+        if (!cfg.providerType.isLocalModel && cfg.apiKey.isNullOrBlank()) {
+            _toastBanner.value = "No ${cfg.providerType.displayName} API key configured. Open Connections or Models to add a key or connect via MCP."
+            return false
+        }
         orchestrator.launchLiveAiControlledBridgeSession(
             objective = clean,
             bridgeConfig = cfg,
             maxTurns = autonomy.maxActionsPerWorkflow.coerceAtLeast(1),
             maxRetries = userPreferences.value.maxRetryLimit
         )
-        _toastBanner.value = "Workflow launched via ${cfg.providerType.displayName} (${autonomy.shortLabel})."
+        _toastBanner.value = "Live workflow started via ${cfg.providerType.displayName} (${autonomy.shortLabel})."
+        return true
     }
 
     fun stopActiveWorkflow(reason: String = "Stopped by user") {
@@ -1041,6 +1254,10 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     fun observeAndSendToSelectedAi(customPrompt: String = "") {
         val cfg = buildActiveBridgeProviderConfig()
+        if (!cfg.providerType.isLocalModel && cfg.apiKey.isNullOrBlank()) {
+            _toastBanner.value = "Add a ${cfg.providerType.displayName} API key in Models/Connections first, or connect via MCP Server."
+            return
+        }
         orchestrator.observeAndSendToSelectedAi(
             objective = customPrompt.ifBlank { _missionInputText.value },
             bridgeConfig = cfg

@@ -85,6 +85,21 @@ private val INSPECTOR_PRESETS = listOf(
     InspectorPreset("search", false, "search", """{"query":"chrome"}"""),
     InspectorPreset("fetch", false, "fetch", """{"id":"orion://device/status"}"""),
     InspectorPreset("get_device_status", false, "get_device_status", """{}"""),
+    InspectorPreset("get_device_controls", false, "get_device_controls", """{}"""),
+    InspectorPreset("set_volume", false, "set_volume", """{"stream":"media","percent":50}"""),
+    InspectorPreset("set_ringer_mode", false, "set_ringer_mode", """{"mode":"vibrate"}"""),
+    InspectorPreset("open_system_settings", false, "open_system_settings", """{"category":"wifi"}"""),
+    InspectorPreset("set_alarm", false, "set_alarm", """{"hour":7,"minutes":30,"message":"Morning check"}"""),
+    InspectorPreset("set_timer", false, "set_timer", """{"seconds":60,"message":"Focus"}"""),
+    InspectorPreset("open_camera", false, "open_camera", """{"mode":"photo"}"""),
+    InspectorPreset("open_dialer", false, "open_dialer", """{"phone_number":"+15550100"}"""),
+    InspectorPreset("compose_sms", false, "compose_sms", """{"phone_number":"+15550100","message":"On my way"}"""),
+    InspectorPreset("compose_email", false, "compose_email", """{"to":"example@domain.com","subject":"Status","body":"Hello from Orion Bridge"}"""),
+    InspectorPreset("create_calendar_event", false, "create_calendar_event", """{"title":"Project Sync","description":"Draft event"}"""),
+    InspectorPreset("open_maps", false, "open_maps", """{"query":"coffee shop"}"""),
+    InspectorPreset("set_clipboard", false, "set_clipboard", """{"text":"Orion MCP test"}"""),
+    InspectorPreset("get_clipboard", false, "get_clipboard", """{}"""),
+    InspectorPreset("share_content", false, "share_content", """{"text":"Shared via Orion Bridge","title":"Share"}"""),
     InspectorPreset("observe_screen", false, "observe_screen", """{"include_screenshot":false}"""),
     InspectorPreset("get_accessibility_tree", false, "get_accessibility_tree", """{"interactive_only":true,"max_nodes":25}"""),
     InspectorPreset("get_installed_apps", false, "get_installed_apps", """{"filter":""}"""),
@@ -136,8 +151,8 @@ fun OrionMcpInspectorBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = OrionSecondaryBackground,
-        contentColor = OrionTextPrimary
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
@@ -166,12 +181,12 @@ fun OrionMcpInspectorBottomSheet(
                         Text(
                             text = "Live MCP Inspector",
                             style = MaterialTheme.typography.titleLarge,
-                            color = OrionTextPrimary
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "MCP 2025-06-18 • OAuth 2.1 + Bearer • Port ${mcpState.port}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = OrionTextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -192,8 +207,8 @@ fun OrionMcpInspectorBottomSheet(
             // ORION Server Endpoints Card
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = OrionElevatedSurface,
-                border = BorderStroke(1.dp, OrionGlassBorder),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -250,7 +265,7 @@ fun OrionMcpInspectorBottomSheet(
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = OrionElectricBlue.copy(alpha = 0.25f),
                             selectedLabelColor = OrionPrimaryCyan,
-                            labelColor = OrionTextSecondary
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                         ),
                         modifier = Modifier.testTag("inspector_tab_$idx")
                     )
@@ -293,13 +308,13 @@ fun OrionMcpInspectorBottomSheet(
                     if (conformanceChecks.isEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = OrionElevatedSurface,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Tap above while ORION MCP Server is running to verify RFC 9728, RFC 8414, PKCE S256, MCP 2025-06-18 initialize, search/fetch, all 15 Android tools, and prompts.",
+                                text = "Tap above while ORION MCP Server is running to verify RFC 9728, RFC 8414, PKCE S256, MCP 2025-06-18 initialize, search/fetch, all ${com.example.orion.mcp.OrionMcpProtocolEngine.buildToolDefinitions().size} Android tools, and prompts.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = OrionTextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(12.dp)
                             )
                         }
@@ -308,7 +323,7 @@ fun OrionMcpInspectorBottomSheet(
                             conformanceChecks.forEach { check ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = OrionElevatedSurface,
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
                                     border = BorderStroke(
                                         1.dp,
                                         if (check.passed) OrionStatusVerified.copy(alpha = 0.4f) else OrionStatusError.copy(alpha = 0.5f)
@@ -332,12 +347,12 @@ fun OrionMcpInspectorBottomSheet(
                                             Text(
                                                 text = check.label,
                                                 style = MaterialTheme.typography.labelLarge,
-                                                color = OrionTextPrimary
+                                                color = MaterialTheme.colorScheme.onSurface
                                             )
                                             Text(
                                                 text = check.detail,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = OrionTextSecondary
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                         Text(
@@ -355,8 +370,8 @@ fun OrionMcpInspectorBottomSheet(
                     // Active OAuth 2.1 Sessions
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = OrionElevatedSurface,
-                        border = BorderStroke(1.dp, OrionGlassBorder),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -381,7 +396,7 @@ fun OrionMcpInspectorBottomSheet(
                                     Text(
                                         text = "Active OAuth 2.1 Sessions (${mcpState.oauthActiveTokensCount})",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = OrionTextPrimary
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                                 OutlinedButton(
@@ -432,7 +447,7 @@ fun OrionMcpInspectorBottomSheet(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = OrionElectricBlue.copy(alpha = 0.28f),
                                     selectedLabelColor = OrionPrimaryCyan,
-                                    labelColor = OrionTextSecondary
+                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             )
                         }
@@ -450,9 +465,9 @@ fun OrionMcpInspectorBottomSheet(
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = OrionPrimaryCyan,
-                            unfocusedBorderColor = OrionGlassBorder,
-                            focusedTextColor = OrionTextPrimary,
-                            unfocusedTextColor = OrionTextPrimary
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -492,7 +507,7 @@ fun OrionMcpInspectorBottomSheet(
                     inspectorResult?.let { res ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = OrionElevatedSurface,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(
                                 1.dp,
                                 if (res.ok) OrionStatusVerified.copy(alpha = 0.45f) else OrionStatusError.copy(alpha = 0.5f)
@@ -521,7 +536,7 @@ fun OrionMcpInspectorBottomSheet(
                                     if (res.responseJson.isNotBlank()) {
                                         IconButton(
                                             onClick = { copyText("MCP Response JSON", res.responseJson) },
-                                            modifier = Modifier.size(36.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.ContentCopy,
@@ -537,7 +552,7 @@ fun OrionMcpInspectorBottomSheet(
                                         text = res.responseJson.take(1800),
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = FontFamily.Monospace,
-                                        color = OrionTextSecondary,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(max = 220.dp)
@@ -564,8 +579,9 @@ fun OrionMcpInspectorBottomSheet(
                             onClick = { viewModel.clearMcpWireLogs() },
                             enabled = mcpState.recentWireLogs.isNotEmpty(),
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, OrionGlassBorder),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(48.dp)
                         ) {
                             Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -576,13 +592,13 @@ fun OrionMcpInspectorBottomSheet(
                     if (mcpState.recentWireLogs.isEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = OrionElevatedSurface,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = "No wire traffic recorded yet. Run a conformance check or connect ChatGPT to watch live HTTP requests here.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = OrionTextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(12.dp)
                             )
                         }
@@ -598,8 +614,8 @@ fun OrionMcpInspectorBottomSheet(
                 3 -> {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = OrionElevatedSurface,
-                        border = BorderStroke(1.dp, OrionGlassBorder),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -629,7 +645,7 @@ fun OrionMcpInspectorBottomSheet(
                             Text(
                                 text = peerAiState.lastMessage,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = OrionTextSecondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             OutlinedTextField(
                                 value = peerServerNameInput,
@@ -641,9 +657,9 @@ fun OrionMcpInspectorBottomSheet(
                                     .testTag("peer_ai_name_input"),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = OrionPrimaryCyan,
-                                    unfocusedBorderColor = OrionGlassBorder,
-                                    focusedTextColor = OrionTextPrimary,
-                                    unfocusedTextColor = OrionTextPrimary
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                                 )
                             )
                             OutlinedTextField(
@@ -657,9 +673,9 @@ fun OrionMcpInspectorBottomSheet(
                                     .testTag("peer_ai_url_input"),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = OrionPrimaryCyan,
-                                    unfocusedBorderColor = OrionGlassBorder,
-                                    focusedTextColor = OrionTextPrimary,
-                                    unfocusedTextColor = OrionTextPrimary
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                                 )
                             )
                             OutlinedTextField(
@@ -672,9 +688,9 @@ fun OrionMcpInspectorBottomSheet(
                                     .testTag("peer_ai_token_input"),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = OrionPrimaryCyan,
-                                    unfocusedBorderColor = OrionGlassBorder,
-                                    focusedTextColor = OrionTextPrimary,
-                                    unfocusedTextColor = OrionTextPrimary
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                                 )
                             )
                             Row(
@@ -698,7 +714,7 @@ fun OrionMcpInspectorBottomSheet(
                                     if (isConnectingPeerAi) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(16.dp),
-                                            color = OrionTextPrimary,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             strokeWidth = 2.dp
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -707,10 +723,10 @@ fun OrionMcpInspectorBottomSheet(
                                 }
                                 OutlinedButton(
                                     onClick = { viewModel.disconnectPeerAiMcpServer() },
-                                    border = BorderStroke(1.dp, OrionGlassBorder),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                     modifier = Modifier.testTag("peer_ai_disconnect_button")
                                 ) {
-                                    Text("Reset", color = OrionTextSecondary)
+                                    Text("Reset", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
 
@@ -744,9 +760,9 @@ fun OrionMcpInspectorBottomSheet(
                                         .testTag("peer_ai_tool_args_input"),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = OrionPrimaryCyan,
-                                        unfocusedBorderColor = OrionGlassBorder,
-                                        focusedTextColor = OrionTextPrimary,
-                                        unfocusedTextColor = OrionTextPrimary
+                                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                                     )
                                 )
                                 Button(
@@ -780,7 +796,7 @@ fun OrionMcpInspectorBottomSheet(
                                         text = "${outcome.toolName} (${outcome.latencyMs}ms)\n${outcome.responseText.ifBlank { outcome.error.orEmpty() }}",
                                         style = MaterialTheme.typography.bodySmall,
                                         fontFamily = FontFamily.Monospace,
-                                        color = if (outcome.ok) OrionTextPrimary else OrionStatusError,
+                                        color = if (outcome.ok) MaterialTheme.colorScheme.onSurface else OrionStatusError,
                                         modifier = Modifier.padding(10.dp)
                                     )
                                 }
@@ -819,7 +835,7 @@ private fun EndpointCopyRow(
         }
         IconButton(
             onClick = onCopy,
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.size(48.dp)
         ) {
             Icon(
                 imageVector = Icons.Default.ContentCopy,
@@ -841,8 +857,8 @@ private fun WireLogEntryCard(entry: McpWireLogEntry) {
     }
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = OrionElevatedSurface,
-        border = BorderStroke(1.dp, OrionGlassBorder),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -858,7 +874,7 @@ private fun WireLogEntryCard(entry: McpWireLogEntry) {
                     text = "${entry.httpMethod} ${entry.path}",
                     style = MaterialTheme.typography.labelMedium,
                     fontFamily = FontFamily.Monospace,
-                    color = OrionTextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -873,7 +889,7 @@ private fun WireLogEntryCard(entry: McpWireLogEntry) {
             Text(
                 text = "${entry.authMode} • ${entry.clientName} • ${entry.summary}",
                 style = MaterialTheme.typography.labelSmall,
-                color = OrionTextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

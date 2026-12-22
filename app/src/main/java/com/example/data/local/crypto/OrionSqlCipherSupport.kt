@@ -95,6 +95,15 @@ object OrionSqlCipherSupport {
     }
 
     /**
+     * Returns true when [databaseName] is either not yet created (will be created
+     * encrypted via SQLCipher) or already exists on disk without a plaintext SQLite header.
+     */
+    fun isDatabaseEncrypted(context: Context, databaseName: String): Boolean {
+        val dbFile = context.applicationContext.getDatabasePath(databaseName)
+        return !isPlaintextSqliteFile(dbFile)
+    }
+
+    /**
      * Creates a [SupportSQLiteOpenHelper.Factory] backed by SQLCipher and our
      * Keystore-sealed 256-bit passphrase, after migrating any pre-existing
      * plaintext Room database in place.
@@ -105,12 +114,23 @@ object OrionSqlCipherSupport {
         val passphrase = getOrCreatePassphrase(appContext)
         val dbFile = appContext.getDatabasePath(databaseName)
 
+        // Remove any leftover staging artifacts from a previously interrupted migration
+        cleanupStaleMigrationArtifacts(dbFile)
+
         if (isPlaintextSqliteFile(dbFile)) {
             migratePlaintextDatabaseToSqlCipher(dbFile, passphrase.copyOf())
         }
 
         // clearPassphrase = true zeroes the byte array inside SQLCipher once opened
         return SupportOpenHelperFactory(passphrase, null, true)
+    }
+
+    private fun cleanupStaleMigrationArtifacts(dbFile: File) {
+        val parent = dbFile.parentFile ?: return
+        listOf("${dbFile.name}.encrypting.tmp", "${dbFile.name}.plaintext.bak").forEach { name ->
+            val artifact = File(parent, name)
+            if (artifact.exists()) artifact.delete()
+        }
     }
 
     /**
@@ -127,6 +147,7 @@ object OrionSqlCipherSupport {
         val hexKey = passphrase.toLowerHex()
         var plaintextDb: SQLiteDatabase? = null
         var verifyDb: SQLiteDatabase? = null
+        var verifyPassphrase: ByteArray? = null
         try {
             plaintextDb = SQLiteDatabase.openDatabase(
                 dbFile.absolutePath,
@@ -148,9 +169,11 @@ object OrionSqlCipherSupport {
             plaintextDb = null
 
             // Verify the exported database opens cleanly with the SQLCipher passphrase
+            val verificationBytes = passphrase.copyOf()
+            verifyPassphrase = verificationBytes
             verifyDb = SQLiteDatabase.openDatabase(
                 tempFile.absolutePath,
-                passphrase.copyOf(),
+                verificationBytes,
                 null,
                 SQLiteDatabase.OPEN_READONLY,
                 null
@@ -189,6 +212,7 @@ object OrionSqlCipherSupport {
                 verifyDb?.close()
             } catch (_: Exception) {
             }
+            verifyPassphrase?.fill(0)
             passphrase.fill(0)
         }
     }

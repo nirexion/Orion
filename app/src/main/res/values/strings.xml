@@ -1,14 +1,17 @@
 <resources>
     <string name="app_name">Orion bridge</string>
-    <string name="brand_subtitle">AI-TO-ANDROID-TO-COLAB BRIDGE</string>
+    <string name="brand_subtitle">AI BRIDGE FOR ANDROID</string>
     <string name="accessibility_service_description">Allows ORION to observe visible UI elements, detect errors, and execute user-authorized Android automation actions on behalf of your selected AI provider. ORION never reads password fields and always pauses for your approval on authentication, CAPTCHA, Drive mounts, or destructive actions.</string>
-    <string name="nav_bridge">Bridge</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_agent">Agent</string>
     <string name="nav_vision">Vision</string>
+    <string name="nav_memory">Memory</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_bridge">Bridge</string>
     <string name="nav_automation">Automation</string>
     <string name="nav_activity">Activity</string>
-    <string name="nav_settings">Settings</string>
-    <string name="composer_placeholder">Describe the objective for your selected AI…</string>
-    <string name="send_message">Launch Bridge</string>
+    <string name="composer_placeholder">Message Orion…</string>
+    <string name="send_message">Send message</string>
     <string name="voice_input">Voice input</string>
     <string name="attach_screen">Import screenshot</string>
     <string name="launch_floating_orb">Launch Floating Orion Overlay</string>
@@ -16,8 +19,8 @@
     <string name="vision_start_capture">Authorize Screen Capture (MediaProjection)</string>
     <string name="vision_stop_capture">Stop Screen Capture</string>
     <string name="vision_pick_image">Import Screenshot for Observation</string>
-    <string name="profile_flash_title">FLASH PROFILE</string>
+    <string name="profile_flash_title">Fast Mode</string>
     <string name="profile_flash_desc">Fast reactive planning with bounded retries.</string>
-    <string name="profile_pro_title">PRO PROFILE</string>
-    <string name="profile_pro_desc">Multi-step decomposition, verification checkpoints, and recovery.</string>
+    <string name="profile_pro_title">Deep Mode</string>
+    <string name="profile_pro_desc">Multi-step planning, verification &amp; recovery.</string>
 </resources>

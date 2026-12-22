@@ -137,11 +137,11 @@ data class PendingApprovalRequest(
 data class CommandCenterUiState(
     val phase: AgentLoopPhase = AgentLoopPhase.IDLE,
     val activeMissionId: Long? = null,
-    val currentMissionTitle: String = "No active automation session",
+    val currentMissionTitle: String = "No active task",
     val currentAppLabel: String = "ORION Bridge",
-    val observedScreenSummary: String = "Grant Accessibility Service & MediaProjection to let your selected AI see and control Android.",
-    val aiReasoningSummary: String = "Bridge standing by. Configure OpenAI (ChatGPT API) or Gemini in Settings, or use ChatGPT App Handoff.",
-    val plannedNextAction: String = "Waiting for user objective",
+    val observedScreenSummary: String = "Enable Accessibility Service to let ORION inspect the live Android screen.",
+    val aiReasoningSummary: String = "Ready. Connect Gemini, ChatGPT, or Claude via MCP Server or configure an API key in Models.",
+    val plannedNextAction: String = "Awaiting task or MCP request",
     val completedSteps: Int = 0,
     val totalSteps: Int = 0,
     val activeRetryCount: Int = 0,
@@ -151,7 +151,7 @@ data class CommandCenterUiState(
     val pendingApproval: PendingApprovalRequest? = null,
     val draftPlanMissionGoal: String = "",
     val draftPlannedSteps: List<PlannedMissionStep> = emptyList(),
-    val activeReasoningProviderLabel: String = "ChatGPT / OpenAI API"
+    val activeReasoningProviderLabel: String = "MCP Standby"
 ) {
     val progressFraction: Float
         get() = if (totalSteps <= 0) 0f else (completedSteps.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)

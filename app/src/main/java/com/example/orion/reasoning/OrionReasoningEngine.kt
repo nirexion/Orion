@@ -206,9 +206,9 @@ class OrionReasoningEngine : AiReasoningProvider {
             "GEMINI" -> {
                 val base = config.endpointUrl.trimEnd('/')
                 val url = if (base.contains(":generateContent")) {
-                    "$base?key=${config.apiKey.orEmpty()}"
+                    base
                 } else {
-                    "https://generativelanguage.googleapis.com/v1beta/models/${config.modelId}:generateContent?key=${config.apiKey.orEmpty()}"
+                    "https://generativelanguage.googleapis.com/v1beta/models/${config.modelId}:generateContent"
                 }
                 val body = JSONObject().apply {
                     put(
@@ -221,7 +221,11 @@ class OrionReasoningEngine : AiReasoningProvider {
                         )
                     )
                 }.toString().toRequestBody(jsonMediaType)
-                Request.Builder().url(url).post(body).build()
+                Request.Builder()
+                    .url(url)
+                    .addHeader("x-goog-api-key", config.apiKey.orEmpty())
+                    .post(body)
+                    .build()
             }
 
             "ANTHROPIC" -> {

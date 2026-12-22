@@ -693,6 +693,7 @@ class OrionMcpOAuthEngine(
             "claude.com",
             "www.claude.ai",
             "www.claude.com",
+            "console.anthropic.com",
             "gemini.google.com",
             "aistudio.google.com",
             "localhost",
