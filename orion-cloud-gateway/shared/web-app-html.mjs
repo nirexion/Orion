@@ -372,6 +372,33 @@ https://claude.com/api/mcp/auth_callback</textarea>
             <button class="btn btn-secondary btn-sm" type="button" data-copy="${safeOrigin}/mcp">Copy</button>
           </div>
         </div>
+        <hr style="border:none;border-top:1px solid var(--border);margin:18px 0" />
+        <div class="client-head" style="margin-bottom:10px">
+          <div>
+            <h2 style="margin:0">Website MCP Bridge Endpoints</h2>
+            <p class="sub" style="margin:4px 0 0">REST + WebSocket bridge endpoints letting AI clients inspect tools, execute live Android actions, and queue/claim objectives.</p>
+          </div>
+          <button id="refreshBridgeBtn" class="btn btn-secondary btn-sm" type="button">Refresh Bridge</button>
+        </div>
+        <div class="grid-2" style="margin-bottom:12px">
+          <div class="mini-card">
+            <div class="mini-label">Bridge Status (GET)</div>
+            <div class="mono-box">${safeOrigin}/api/bridge/status</div>
+          </div>
+          <div class="mini-card">
+            <div class="mini-label">Live Android Tools (GET / POST Call)</div>
+            <div class="mono-box">${safeOrigin}/api/bridge/tools/call</div>
+          </div>
+          <div class="mini-card">
+            <div class="mini-label">Objectives Queue (GET / POST)</div>
+            <div class="mono-box">${safeOrigin}/api/bridge/objectives</div>
+          </div>
+          <div class="mini-card">
+            <div class="mini-label">Claim / Complete (Android POST)</div>
+            <div class="mono-box">${safeOrigin}/api/bridge/objectives/:id/claim</div>
+          </div>
+        </div>
+        <pre id="bridgeStatusOut" class="code">Unlock with your ORION Bridge Secret and tap Refresh Bridge to inspect live status and queued objectives.</pre>
       </div>
     </section>
   </div>
@@ -723,6 +750,24 @@ https://claude.com/api/mcp/auth_callback</textarea>
           '</div>'
         )).join("");
       });
+
+      async function loadBridgeStatus() {
+        const out = document.getElementById("bridgeStatusOut");
+        if (!out) return;
+        try {
+          const [statusRes, objRes] = await Promise.all([
+            fetch(ORIGIN + "/api/bridge/status"),
+            fetch(ORIGIN + "/api/bridge/objectives", { headers: authHeaders() })
+          ]);
+          const statusData = await statusRes.json();
+          const objData = objRes.ok ? await objRes.json() : { note: "Unlock with ORION_BRIDGE_SECRET to inspect queued objectives." };
+          out.textContent = JSON.stringify({ status: statusData, objectives: objData }, null, 2);
+        } catch (err) {
+          out.textContent = "Failed to load bridge status: " + err.message;
+        }
+      }
+
+      document.getElementById("refreshBridgeBtn")?.addEventListener("click", loadBridgeStatus);
 
       // Auto-load clients if open dev mode
       loadClients();

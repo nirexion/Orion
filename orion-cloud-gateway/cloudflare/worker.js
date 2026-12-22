@@ -13,7 +13,15 @@
  * and seamlessly routes live /mcp calls to your ORION Android phone whenever the bridge is online.
  */
 
-import { OrionEdgeMcpCore, constantTimeEqual, htmlResponse } from "../shared/mcp-edge-core.mjs";
+import {
+  OrionEdgeMcpCore,
+  CLOUD_MCP_TOOLS,
+  constantTimeEqual,
+  corsHeaders,
+  htmlResponse,
+  isEdgeManagedApiRoute,
+  jsonResponse,
+} from "../shared/mcp-edge-core.mjs";
 import { buildOrionWebAppHtml } from "../shared/web-app-html.mjs";
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -165,8 +173,8 @@ export class OrionDeviceBridgeDO {
       return new Response(res.body, { status: res.status, headers: res.headers });
     }
 
-    // 3. Always handle Web MCP Registration Management API at the edge (/api/mcp/clients*)
-    if (url.pathname === "/api/mcp/clients" || url.pathname.startsWith("/api/mcp/clients/")) {
+    // 3. Always handle Web MCP Registration & Bridge Status/Objectives APIs at the edge
+    if (isEdgeManagedApiRoute(url.pathname)) {
       const handled = await this.mcpCore.handleRequest({
         method: request.method,
         pathname: url.pathname,
@@ -183,6 +191,121 @@ export class OrionDeviceBridgeDO {
           status: handled.status,
           headers: { ...handled.headers, "X-Orion-Public-Gateway": "cloudflare-edge" },
         });
+      }
+    }
+
+    // 3b. REST-to-MCP Bridge Proxy (/api/bridge/tools & /api/bridge/tools/call)
+    if (
+      (request.method === "GET" && url.pathname === "/api/bridge/tools") ||
+      (request.method === "POST" && url.pathname === "/api/bridge/tools/call")
+    ) {
+      const cors = corsHeaders(headersObj["origin"]);
+      await this.mcpCore.ensureLoaded();
+      const authResult = this.mcpCore.isBearerAuthorized(headersObj, configuredSecret);
+      if (!authResult.ok) {
+        const out = jsonResponse(
+          { error: "unauthorized", message: "Provide Authorization: Bearer token or X-Orion-Bridge-Secret." },
+          401,
+          cors
+        );
+        return new Response(out.body, { status: out.status, headers: { ...out.headers, "X-Orion-Public-Gateway": "cloudflare-edge" } });
+      }
+
+      const isList = url.pathname === "/api/bridge/tools";
+      if (!deviceConnected) {
+        const out = isList
+          ? jsonResponse(
+              {
+                deviceConnected: false,
+                mode: "web_cloud_standalone",
+                tools: CLOUD_MCP_TOOLS,
+              },
+              200,
+              cors
+            )
+          : jsonResponse(
+              {
+                error: "device_offline",
+                message: "ORION Android device is offline. Connect the Android bridge or queue an objective via POST /api/bridge/objectives.",
+              },
+              503,
+              cors
+            );
+        return new Response(out.body, { status: out.status, headers: { ...out.headers, "X-Orion-Public-Gateway": "cloudflare-edge" } });
+      }
+
+      let rpcPayload;
+      if (isList) {
+        rpcPayload = { jsonrpc: "2.0", id: crypto.randomUUID(), method: "tools/list", params: {} };
+      } else {
+        let parsed;
+        try {
+          parsed = JSON.parse(rawBody || "{}");
+        } catch {
+          const out = jsonResponse({ error: "invalid_json", message: "Malformed JSON body." }, 400, cors);
+          return new Response(out.body, { status: out.status, headers: out.headers });
+        }
+        const toolName = String(parsed.name || parsed.tool || "").trim();
+        const toolArgs = parsed.arguments && typeof parsed.arguments === "object" && !Array.isArray(parsed.arguments)
+          ? parsed.arguments
+          : {};
+        if (!toolName) {
+          const out = jsonResponse({ error: "invalid_request", message: "Field 'name' (tool name) is required." }, 400, cors);
+          return new Response(out.body, { status: out.status, headers: out.headers });
+        }
+        rpcPayload = {
+          jsonrpc: "2.0",
+          id: crypto.randomUUID(),
+          method: "tools/call",
+          params: { name: toolName, arguments: toolArgs },
+        };
+      }
+
+      const proxyReqId = crypto.randomUUID();
+      const proxyPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.pending.delete(proxyReqId);
+          reject(new Error("Timed out waiting for ORION Android device response"));
+        }, FORWARD_TIMEOUT_MS);
+        this.pending.set(proxyReqId, { resolve, reject, timer });
+      });
+
+      try {
+        this.deviceSocket.send(
+          JSON.stringify({
+            type: "http_request",
+            requestId: proxyReqId,
+            method: "POST",
+            path: "/mcp",
+            query: {},
+            headers: {
+              ...headersObj,
+              "content-type": "application/json",
+              accept: "application/json",
+            },
+            body: JSON.stringify(rpcPayload),
+          })
+        );
+      } catch (_) {
+        const entry = this.pending.get(proxyReqId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          this.pending.delete(proxyReqId);
+        }
+        const out = jsonResponse({ error: "bridge_unavailable", message: "Failed forwarding request to Android device." }, 502, cors);
+        return new Response(out.body, { status: out.status, headers: out.headers });
+      }
+
+      try {
+        const reply = await proxyPromise;
+        const status = Number(reply.statusCode) || 200;
+        return new Response(String(reply.body ?? ""), {
+          status,
+          headers: { ...cors, "Content-Type": "application/json; charset=utf-8", "X-Orion-Public-Gateway": "cloudflare-edge" },
+        });
+      } catch (err) {
+        const out = jsonResponse({ error: "gateway_timeout", message: String(err.message || "Gateway timeout") }, 504, cors);
+        return new Response(out.body, { status: out.status, headers: out.headers });
       }
     }
 

@@ -47,6 +47,7 @@ test("ORION Web App serves interactive MCP Registration UI, OAuth 2.1 PKCE, Clou
   const { port } = server.address();
   const baseUrl = `http://127.0.0.1:${port}`;
 
+  let deviceSock = null;
   try {
     // 1. Web App UI returns HTTP 200 HTML with CSP and MCP Registration Hub
     const webRes = await fetch(`${baseUrl}/`);
@@ -203,7 +204,7 @@ test("ORION Web App serves interactive MCP Registration UI, OAuth 2.1 PKCE, Clou
     assert.ok(badStatus.includes("401"));
 
     // 10. Connect valid simulated Android bridge & verify live request forwarding
-    const deviceSock = await new Promise((resolve, reject) => {
+    deviceSock = await new Promise((resolve, reject) => {
       const sock = net.connect(port, "127.0.0.1", () => {
         sock.write(
           `GET /bridge/connect?device=orion-pixel HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nX-Orion-Bridge-Secret: ${secret}\r\n\r\n`
@@ -246,8 +247,101 @@ test("ORION Web App serves interactive MCP Registration UI, OAuth 2.1 PKCE, Clou
     assert.equal(json.ok, true);
     assert.equal(json.echoedPath, "/mcp");
 
+    // 11. Website Bridge Status & Objectives Lifecycle (queue -> claim -> double-claim 409 -> complete)
+    const statusLiveRes = await fetch(`${baseUrl}/api/bridge/status`);
+    assert.equal(statusLiveRes.status, 200);
+    const statusLiveJson = await statusLiveRes.json();
+    assert.equal(statusLiveJson.deviceConnected, true);
+    assert.equal(statusLiveJson.deviceSlug, "orion-pixel");
+
+    // Token revoked in step 8 must be rejected with 401
+    const revokedObjRes = await fetch(`${baseUrl}/api/bridge/objectives`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${tokenJson.access_token}`,
+      },
+      body: JSON.stringify({ objective: "Should be denied" }),
+    });
+    assert.equal(revokedObjRes.status, 401);
+
+    const createObjRes = await fetch(`${baseUrl}/api/bridge/objectives`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Orion-Bridge-Secret": secret,
+      },
+      body: JSON.stringify({ objective: "Read latest unread SMS summary" }),
+    });
+    assert.equal(createObjRes.status, 201);
+    const createdObj = await createObjRes.json();
+    assert.equal(createdObj.status, "queued_for_android");
+
+    const claimUnauth = await fetch(`${baseUrl}/api/bridge/objectives/${encodeURIComponent(createdObj.id)}/claim`, {
+      method: "POST",
+      headers: { Authorization: "Bearer invalid_token" },
+    });
+    assert.equal(claimUnauth.status, 401);
+
+    const claimOk = await fetch(`${baseUrl}/api/bridge/objectives/${encodeURIComponent(createdObj.id)}/claim`, {
+      method: "POST",
+      headers: { "X-Orion-Bridge-Secret": secret },
+    });
+    assert.equal(claimOk.status, 200);
+    assert.equal((await claimOk.json()).status, "in_progress");
+
+    const doubleClaim = await fetch(`${baseUrl}/api/bridge/objectives/${encodeURIComponent(createdObj.id)}/claim`, {
+      method: "POST",
+      headers: { "X-Orion-Bridge-Secret": secret },
+    });
+    assert.equal(doubleClaim.status, 409);
+
+    const completeOk = await fetch(`${baseUrl}/api/bridge/objectives/${encodeURIComponent(createdObj.id)}/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Orion-Bridge-Secret": secret },
+      body: JSON.stringify({ result: "Summarized 2 messages" }),
+    });
+    assert.equal(completeOk.status, 200);
+    assert.equal((await completeOk.json()).status, "completed");
+
+    // 12. REST-to-MCP Tool Proxy forwards live /api/bridge/tools/call over WebSocket
+    const toolCallUnauth = await fetch(`${baseUrl}/api/bridge/tools/call`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "get_device_status", arguments: {} }),
+    });
+    assert.equal(toolCallUnauth.status, 401);
+
+    const toolCallOk = await fetch(`${baseUrl}/api/bridge/tools/call`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Orion-Bridge-Secret": secret },
+      body: JSON.stringify({ name: "get_device_status", arguments: {} }),
+    });
+    assert.equal(toolCallOk.status, 200);
+    const toolCallJson = await toolCallOk.json();
+    assert.equal(toolCallJson.ok, true);
+    assert.equal(toolCallJson.echoedPath, "/mcp");
+
     deviceSock.destroy();
+
+    // 13. Offline behavior: /api/bridge/tools returns cloud fallback, /api/bridge/tools/call returns 503
+    await new Promise((r) => setTimeout(r, 40));
+    const offlineTools = await fetch(`${baseUrl}/api/bridge/tools`, {
+      headers: { "X-Orion-Bridge-Secret": secret },
+    });
+    assert.equal(offlineTools.status, 200);
+    const offlineToolsJson = await offlineTools.json();
+    assert.equal(offlineToolsJson.deviceConnected, false);
+    assert.ok(offlineToolsJson.tools.length >= 4);
+
+    const offlineCall = await fetch(`${baseUrl}/api/bridge/tools/call`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Orion-Bridge-Secret": secret },
+      body: JSON.stringify({ name: "get_device_status", arguments: {} }),
+    });
+    assert.equal(offlineCall.status, 503);
   } finally {
+    deviceSock?.destroy();
     server.closeAllConnections?.();
     server.close();
   }

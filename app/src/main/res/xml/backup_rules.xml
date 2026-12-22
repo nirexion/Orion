@@ -1,13 +1,10 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Exclude hardware-bound encrypted storage (Keystore keys cannot be backed up) -->
+    <exclude domain="database" path="orion_agent_runtime.db" />
+    <exclude domain="database" path="orion_agent_runtime.db-wal" />
+    <exclude domain="database" path="orion_agent_runtime.db-shm" />
+    <exclude domain="database" path="orion_agent_runtime.db-journal" />
+    <exclude domain="sharedpref" path="orion_encrypted_vault_prefs.xml" />
+    <exclude domain="file" path="datastore/orion_operating_preferences.preferences_pb" />
 </full-backup-content>

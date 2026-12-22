@@ -15,7 +15,15 @@
 
 import http from "node:http";
 import crypto from "node:crypto";
-import { OrionEdgeMcpCore, constantTimeEqual, htmlResponse } from "../shared/mcp-edge-core.mjs";
+import {
+  OrionEdgeMcpCore,
+  CLOUD_MCP_TOOLS,
+  constantTimeEqual,
+  corsHeaders,
+  htmlResponse,
+  isEdgeManagedApiRoute,
+  jsonResponse,
+} from "../shared/mcp-edge-core.mjs";
 import { buildOrionWebAppHtml } from "../shared/web-app-html.mjs";
 
 const PORT = Number(process.env.PORT || 8080);
@@ -169,7 +177,12 @@ export function createOrionGatewayServer({ bridgeSecret = BRIDGE_SECRET, publicB
         queryObj[k] = v;
       }
 
-      const deviceConnected = Boolean(activeDeviceSocket && !activeDeviceSocket.destroyed);
+      const deviceConnected = Boolean(
+        activeDeviceSocket &&
+        !activeDeviceSocket.destroyed &&
+        !activeDeviceSocket.writableEnded &&
+        activeDeviceSocket.writable
+      );
 
       // 1. Always serve ORION Web App UI at /, /index.html, /web, /portal
       if (
@@ -190,7 +203,7 @@ export function createOrionGatewayServer({ bridgeSecret = BRIDGE_SECRET, publicB
         return;
       }
 
-      if (parsedUrl.pathname === "/api/mcp/clients" || parsedUrl.pathname.startsWith("/api/mcp/clients/")) {
+      if (isEdgeManagedApiRoute(parsedUrl.pathname)) {
         const handled = await mcpCore.handleRequest({
           method: req.method,
           pathname: parsedUrl.pathname,
@@ -207,6 +220,131 @@ export function createOrionGatewayServer({ bridgeSecret = BRIDGE_SECRET, publicB
           res.end(handled.status === 204 ? undefined : handled.body);
           return;
         }
+      }
+
+      // 2. REST-to-MCP Bridge Proxy (/api/bridge/tools & /api/bridge/tools/call)
+      if (
+        (req.method === "GET" && parsedUrl.pathname === "/api/bridge/tools") ||
+        (req.method === "POST" && parsedUrl.pathname === "/api/bridge/tools/call")
+      ) {
+        const cors = corsHeaders(headersObj["origin"]);
+        await mcpCore.ensureLoaded();
+        const authResult = mcpCore.isBearerAuthorized(headersObj, bridgeSecret);
+        if (!authResult.ok) {
+          const out = jsonResponse(
+            { error: "unauthorized", message: "Provide Authorization: Bearer token or X-Orion-Bridge-Secret." },
+            401,
+            cors
+          );
+          res.writeHead(out.status, { ...out.headers, "X-Orion-Public-Gateway": "node-edge" });
+          res.end(out.body);
+          return;
+        }
+
+        const isList = parsedUrl.pathname === "/api/bridge/tools";
+        if (!deviceConnected) {
+          const out = isList
+            ? jsonResponse(
+                {
+                  deviceConnected: false,
+                  mode: "web_cloud_standalone",
+                  tools: CLOUD_MCP_TOOLS,
+                },
+                200,
+                cors
+              )
+            : jsonResponse(
+                {
+                  error: "device_offline",
+                  message: "ORION Android device is offline. Connect the Android bridge or queue an objective via POST /api/bridge/objectives.",
+                },
+                503,
+                cors
+              );
+          res.writeHead(out.status, { ...out.headers, "X-Orion-Public-Gateway": "node-edge" });
+          res.end(out.body);
+          return;
+        }
+
+        let rpcPayload;
+        if (isList) {
+          rpcPayload = { jsonrpc: "2.0", id: crypto.randomUUID(), method: "tools/list", params: {} };
+        } else {
+          let parsed;
+          try {
+            parsed = JSON.parse(bodyStr || "{}");
+          } catch {
+            const out = jsonResponse({ error: "invalid_json", message: "Malformed JSON body." }, 400, cors);
+            res.writeHead(out.status, out.headers);
+            res.end(out.body);
+            return;
+          }
+          const toolName = String(parsed.name || parsed.tool || "").trim();
+          const toolArgs = parsed.arguments && typeof parsed.arguments === "object" && !Array.isArray(parsed.arguments)
+            ? parsed.arguments
+            : {};
+          if (!toolName) {
+            const out = jsonResponse({ error: "invalid_request", message: "Field 'name' (tool name) is required." }, 400, cors);
+            res.writeHead(out.status, out.headers);
+            res.end(out.body);
+            return;
+          }
+          rpcPayload = {
+            jsonrpc: "2.0",
+            id: crypto.randomUUID(),
+            method: "tools/call",
+            params: { name: toolName, arguments: toolArgs },
+          };
+        }
+
+        const proxyReqId = crypto.randomUUID();
+        const proxyPromise = new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            pending.delete(proxyReqId);
+            reject(new Error("Timed out waiting for ORION Android device"));
+          }, FORWARD_TIMEOUT_MS);
+          pending.set(proxyReqId, { resolve, reject, timer });
+        });
+
+        const sent = sendWsText(
+          activeDeviceSocket,
+          JSON.stringify({
+            type: "http_request",
+            requestId: proxyReqId,
+            method: "POST",
+            path: "/mcp",
+            query: {},
+            headers: {
+              ...headersObj,
+              "content-type": "application/json",
+              accept: "application/json",
+            },
+            body: JSON.stringify(rpcPayload),
+          })
+        );
+        if (!sent) {
+          const entry = pending.get(proxyReqId);
+          if (entry) {
+            clearTimeout(entry.timer);
+            pending.delete(proxyReqId);
+          }
+          const out = jsonResponse({ error: "bridge_unavailable", message: "Android bridge unavailable." }, 502, cors);
+          res.writeHead(out.status, out.headers);
+          res.end(out.body);
+          return;
+        }
+
+        try {
+          const reply = await proxyPromise;
+          const status = Number(reply.statusCode) || 200;
+          res.writeHead(status, { ...cors, "Content-Type": "application/json; charset=utf-8", "X-Orion-Public-Gateway": "node-edge" });
+          res.end(String(reply.body ?? ""));
+        } catch (err) {
+          const out = jsonResponse({ error: "gateway_timeout", message: String(err.message || "Gateway timeout") }, 504, cors);
+          res.writeHead(out.status, out.headers);
+          res.end(out.body);
+        }
+        return;
       }
 
       // 3. Offline standalone Web Cloud Mode (full OAuth 2.1, RFC 7591, Discovery, and Cloud MCP)
@@ -410,6 +548,7 @@ export function createOrionGatewayServer({ bridgeSecret = BRIDGE_SECRET, publicB
       }
     };
 
+    socket.on("end", onDisconnect);
     socket.on("close", onDisconnect);
     socket.on("error", onDisconnect);
   });

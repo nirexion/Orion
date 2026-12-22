@@ -145,23 +145,31 @@ abstract class OrionDatabase : RoomDatabase() {
     abstract fun orionDao(): OrionDao
 
     companion object {
+        const val DATABASE_NAME = "orion_agent_runtime.db"
+
         @Volatile
         private var INSTANCE: OrionDatabase? = null
 
         fun getInstance(context: Context): OrionDatabase {
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
-                    OrionDatabase::class.java,
-                    "orion_agent_runtime.db"
-                )
-                    .fallbackToDestructiveMigration()
-                    .build()
-                INSTANCE = instance
-                CoroutineScope(Dispatchers.IO).launch {
-                    seedInitialDataIfNeeded(instance.orionDao())
+                INSTANCE ?: run {
+                    val appContext = context.applicationContext
+                    val sqlCipherFactory = com.example.data.local.crypto.OrionSqlCipherSupport
+                        .createOpenHelperFactory(appContext, DATABASE_NAME)
+                    val instance = Room.databaseBuilder(
+                        appContext,
+                        OrionDatabase::class.java,
+                        DATABASE_NAME
+                    )
+                        .openHelperFactory(sqlCipherFactory)
+                        .fallbackToDestructiveMigration(dropAllTables = true)
+                        .build()
+                    INSTANCE = instance
+                    CoroutineScope(Dispatchers.IO).launch {
+                        seedInitialDataIfNeeded(instance.orionDao())
+                    }
+                    instance
                 }
-                instance
             }
         }
 

@@ -11,12 +11,64 @@
  */
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
-export const SERVER_VERSION = "2.2.0";
+export const SERVER_VERSION = "2.3.0";
 export const MAX_REGISTERED_CLIENTS = 100;
 const AUTH_CODE_TTL_MS = 5 * 60_000;
 const CONSENT_TTL_MS = 10 * 60_000;
 const ACCESS_TOKEN_TTL_MS = 60 * 60_000;
 const REFRESH_TOKEN_TTL_MS = 24 * 60 * 60_000;
+
+export function isEdgeManagedApiRoute(pathname) {
+  return (
+    pathname === "/api/mcp/clients" ||
+    pathname.startsWith("/api/mcp/clients/") ||
+    pathname === "/api/bridge/status" ||
+    pathname === "/api/bridge/objectives" ||
+    pathname.startsWith("/api/bridge/objectives/")
+  );
+}
+
+export const CLOUD_MCP_TOOLS = [
+  {
+    name: "search",
+    description: "Search ORION cloud workspace, registered MCP clients, and queued Android bridge tasks.",
+    inputSchema: {
+      type: "object",
+      properties: { query: { type: "string", description: "Search query string" } },
+      required: ["query"],
+    },
+  },
+  {
+    name: "fetch",
+    description: "Fetch a specific ORION record by ID (status, clients, or queued task ID).",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", description: "Document ID returned by search" } },
+      required: ["id"],
+    },
+  },
+  {
+    name: "get_orion_status",
+    description: "Get live ORION Web Cloud Gateway and Android bridge connection status.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "list_registered_clients",
+    description: "List MCP clients registered with this ORION server via RFC 7591 or the Web Portal.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "queue_android_objective",
+    description: "Queue an objective for the ORION Android agent to execute once the phone bridge is online.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        objective: { type: "string", description: "Natural language task for ORION Android" },
+      },
+      required: ["objective"],
+    },
+  },
+];
 
 export const ALLOWED_REDIRECT_HOSTS = new Set([
   "claude.ai",
@@ -300,6 +352,11 @@ export class OrionEdgeMcpCore {
           endpoints: {
             website: `${origin}/`,
             mcp: `${origin}/mcp`,
+            bridgeStatus: `${origin}/api/bridge/status`,
+            bridgeTools: `${origin}/api/bridge/tools`,
+            bridgeToolCall: `${origin}/api/bridge/tools/call`,
+            bridgeObjectives: `${origin}/api/bridge/objectives`,
+            bridgeWebSocket: `${origin.replace(/^http/, "ws")}/bridge/connect`,
             oauthProtectedResource: `${origin}/.well-known/oauth-protected-resource`,
             oauthAuthorizationServer: `${origin}/.well-known/oauth-authorization-server`,
             dynamicClientRegistration: `${origin}/oauth/register`,
@@ -308,6 +365,142 @@ export class OrionEdgeMcpCore {
         200,
         cors
       );
+    }
+
+    // 2b. Website Bridge Status & Device Objectives Queue API (used by AI clients, Web UI, and Android Bridge)
+    if (upperMethod === "GET" && pathname === "/api/bridge/status") {
+      const queuedCount = this.state.queuedObjectives.filter((t) => t.status === "queued_for_android").length;
+      const inProgressCount = this.state.queuedObjectives.filter((t) => t.status === "in_progress").length;
+      return jsonResponse(
+        {
+          status: deviceConnected ? "device_online" : "device_offline",
+          deviceConnected: Boolean(deviceConnected),
+          deviceSlug: deviceInfo?.deviceSlug || "orion",
+          connectedAt: deviceInfo?.connectedAt || null,
+          serverVersion: deviceInfo?.serverVersion || SERVER_VERSION,
+          queuedObjectivesCount: queuedCount,
+          inProgressObjectivesCount: inProgressCount,
+          totalObjectivesCount: this.state.queuedObjectives.length,
+          endpoints: {
+            mcp: `${origin}/mcp`,
+            toolsList: `${origin}/api/bridge/tools`,
+            toolsCall: `${origin}/api/bridge/tools/call`,
+            objectives: `${origin}/api/bridge/objectives`,
+            bridgeWebSocket: `${origin.replace(/^http/, "ws")}/bridge/connect`,
+          },
+        },
+        200,
+        cors
+      );
+    }
+
+    if (pathname === "/api/bridge/objectives") {
+      const auth = this.isBearerAuthorized(headers, configuredSecret);
+      if (!auth.ok) {
+        return jsonResponse(
+          { error: "unauthorized", message: "Provide Authorization: Bearer token or X-Orion-Bridge-Secret." },
+          401,
+          cors
+        );
+      }
+
+      if (upperMethod === "GET") {
+        const statusFilter = String(query?.status || "").trim();
+        const items = statusFilter
+          ? this.state.queuedObjectives.filter((t) => t.status === statusFilter)
+          : this.state.queuedObjectives;
+        return jsonResponse(
+          {
+            deviceConnected: Boolean(deviceConnected),
+            objectives: items.slice().reverse(),
+          },
+          200,
+          cors
+        );
+      }
+
+      if (upperMethod === "POST") {
+        let parsed;
+        try {
+          parsed = JSON.parse(body || "{}");
+        } catch {
+          return jsonResponse({ error: "invalid_json", message: "Malformed JSON body." }, 400, cors);
+        }
+        const objective = String(parsed.objective || "").trim().slice(0, 500);
+        if (!objective) {
+          return jsonResponse({ error: "invalid_request", message: "objective is required." }, 400, cors);
+        }
+        const source = String(parsed.source || auth.subject || "web").trim().slice(0, 64);
+        const task = {
+          id: randomToken("task_", 8),
+          objective,
+          source,
+          status: "queued_for_android",
+          createdAt: new Date().toISOString(),
+          claimedAt: null,
+          completedAt: null,
+          resultSummary: null,
+          errorMessage: null,
+        };
+        this.state.queuedObjectives.push(task);
+        await this.persist();
+        return jsonResponse(task, 201, cors);
+      }
+    }
+
+    if (upperMethod === "POST" && pathname.startsWith("/api/bridge/objectives/")) {
+      if (!this.isAdminAuthorized(headers, configuredSecret)) {
+        return jsonResponse(
+          { error: "unauthorized", message: "Android device bridge secret required to claim or update objectives." },
+          401,
+          cors
+        );
+      }
+      const rest = pathname.slice("/api/bridge/objectives/".length);
+      const match = /^([^/]+)\/(claim|complete|fail)$/.exec(rest);
+      if (match) {
+        const taskId = decodeURIComponent(match[1]);
+        const action = match[2];
+        const task = this.state.queuedObjectives.find((t) => t.id === taskId);
+        if (!task) {
+          return jsonResponse({ error: "not_found", message: "Objective ID not found." }, 404, cors);
+        }
+        let parsed = {};
+        if (body) {
+          try {
+            parsed = JSON.parse(body);
+          } catch {
+            return jsonResponse({ error: "invalid_json", message: "Malformed JSON body." }, 400, cors);
+          }
+        }
+        if (action === "claim") {
+          if (task.status !== "queued_for_android") {
+            return jsonResponse(
+              { error: "conflict", message: `Objective already in status '${task.status}'.` },
+              409,
+              cors
+            );
+          }
+          task.status = "in_progress";
+          task.claimedAt = new Date().toISOString();
+          await this.persist();
+          return jsonResponse(task, 200, cors);
+        }
+        if (action === "complete") {
+          task.status = "completed";
+          task.completedAt = new Date().toISOString();
+          task.resultSummary = String(parsed.result || parsed.summary || "Completed on Android device.").slice(0, 2000);
+          await this.persist();
+          return jsonResponse(task, 200, cors);
+        }
+        if (action === "fail") {
+          task.status = "failed";
+          task.completedAt = new Date().toISOString();
+          task.errorMessage = String(parsed.error || "Execution failed on Android device.").slice(0, 1000);
+          await this.persist();
+          return jsonResponse(task, 200, cors);
+        }
+      }
     }
 
     // 3. RFC 7591 Dynamic Client Registration (used by Claude, ChatGPT, and the Web UI)

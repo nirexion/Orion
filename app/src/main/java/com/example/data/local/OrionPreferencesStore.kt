@@ -2,6 +2,7 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -9,6 +10,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.local.crypto.OrionKeystoreCrypto
 import com.example.orion.bridge.BridgeProviderType
 import com.example.orion.bridge.ConversationOwnershipMode
 import com.example.orion.bridge.ObservationCaptureMode
@@ -23,6 +25,11 @@ private val Context.orionDataStore: DataStore<Preferences> by preferencesDataSto
 /**
  * Operational settings & opaque provider conversation pointers ONLY.
  * Never stores chat transcripts or plaintext API secrets.
+ *
+ * Every preference written by [OrionPreferencesStore] is encrypted at rest via
+ * [OrionKeystoreCrypto] (Android Keystore AES-256-GCM with per-key AAD binding)
+ * inside `enc_<name>` entries. Legacy plaintext keys are read transparently
+ * during upgrades and removed as soon as a setting is updated.
  */
 data class OrionUserPreferences(
     val selectedModelId: String = BridgeProviderType.OPENAI.defaultModel,
@@ -115,53 +122,121 @@ class OrionPreferencesStore(private val context: Context) {
         val SPIKE_CONTEXT_TOKEN_LIMIT = intPreferencesKey("spike_context_token_limit")
     }
 
+    private fun encKey(name: String): Preferences.Key<String> = stringPreferencesKey("enc_$name")
+    private fun aadFor(name: String): String = "orion.prefs.$name.v2"
+
+    private fun MutablePreferences.putEncryptedString(legacyKey: Preferences.Key<String>, value: String) {
+        val ciphertext = OrionKeystoreCrypto.encryptString(value, aadFor(legacyKey.name))
+            ?: throw IllegalStateException("Failed to encrypt preference '${legacyKey.name}' with Android Keystore.")
+        this[encKey(legacyKey.name)] = ciphertext
+        this.remove(legacyKey)
+    }
+
+    private fun MutablePreferences.putEncryptedBoolean(legacyKey: Preferences.Key<Boolean>, value: Boolean) {
+        val ciphertext = OrionKeystoreCrypto.encryptString(value.toString(), aadFor(legacyKey.name))
+            ?: throw IllegalStateException("Failed to encrypt preference '${legacyKey.name}' with Android Keystore.")
+        this[encKey(legacyKey.name)] = ciphertext
+        this.remove(legacyKey)
+    }
+
+    private fun MutablePreferences.putEncryptedInt(legacyKey: Preferences.Key<Int>, value: Int) {
+        val ciphertext = OrionKeystoreCrypto.encryptString(value.toString(), aadFor(legacyKey.name))
+            ?: throw IllegalStateException("Failed to encrypt preference '${legacyKey.name}' with Android Keystore.")
+        this[encKey(legacyKey.name)] = ciphertext
+        this.remove(legacyKey)
+    }
+
+    private fun MutablePreferences.putEncryptedFloat(legacyKey: Preferences.Key<Float>, value: Float) {
+        val ciphertext = OrionKeystoreCrypto.encryptString(value.toString(), aadFor(legacyKey.name))
+            ?: throw IllegalStateException("Failed to encrypt preference '${legacyKey.name}' with Android Keystore.")
+        this[encKey(legacyKey.name)] = ciphertext
+        this.remove(legacyKey)
+    }
+
+    private fun Preferences.getEncryptedString(legacyKey: Preferences.Key<String>): String? {
+        val encrypted = this[encKey(legacyKey.name)]
+        if (encrypted != null) {
+            return OrionKeystoreCrypto.decryptString(encrypted, aadFor(legacyKey.name))
+        }
+        return this[legacyKey]
+    }
+
+    private fun Preferences.getEncryptedBoolean(legacyKey: Preferences.Key<Boolean>): Boolean? {
+        val encrypted = this[encKey(legacyKey.name)]
+        if (encrypted != null) {
+            return OrionKeystoreCrypto.decryptString(encrypted, aadFor(legacyKey.name))?.toBooleanStrictOrNull()
+        }
+        return this[legacyKey]
+    }
+
+    private fun Preferences.getEncryptedInt(legacyKey: Preferences.Key<Int>): Int? {
+        val encrypted = this[encKey(legacyKey.name)]
+        if (encrypted != null) {
+            return OrionKeystoreCrypto.decryptString(encrypted, aadFor(legacyKey.name))?.toIntOrNull()
+        }
+        return this[legacyKey]
+    }
+
+    private fun Preferences.getEncryptedFloat(legacyKey: Preferences.Key<Float>): Float? {
+        val encrypted = this[encKey(legacyKey.name)]
+        if (encrypted != null) {
+            return OrionKeystoreCrypto.decryptString(encrypted, aadFor(legacyKey.name))?.toFloatOrNull()
+        }
+        return this[legacyKey]
+    }
+
     val preferencesFlow: Flow<OrionUserPreferences> = context.orionDataStore.data.map { prefs ->
         OrionUserPreferences(
-            selectedModelId = prefs[Keys.SELECTED_MODEL_ID] ?: BridgeProviderType.OPENAI.defaultModel,
-            selectedProfile = prefs[Keys.SELECTED_PROFILE] ?: "PRO",
-            safetyPolicy = prefs[Keys.SAFETY_POLICY] ?: "AUTO_SAFE_CONFIRM_SENSITIVE",
-            autonomousMobileOperatorMode = prefs[Keys.AUTONOMOUS_OPERATOR_MODE] ?: true,
-            voiceAutoSpeak = prefs[Keys.VOICE_AUTO_SPEAK] ?: false,
-            voiceSpeechRate = prefs[Keys.VOICE_SPEECH_RATE] ?: 1.0f,
-            voicePitch = prefs[Keys.VOICE_PITCH] ?: 1.0f,
-            backendGatewayUrl = prefs[Keys.BACKEND_GATEWAY_URL] ?: "",
-            optionalCloudSyncEnabled = prefs[Keys.CLOUD_SYNC_ENABLED] ?: false,
-            memoryAutoCapture = prefs[Keys.MEMORY_AUTO_CAPTURE] ?: true,
-            reasoningProviderId = prefs[Keys.REASONING_PROVIDER_ID] ?: BridgeProviderType.OPENAI.id,
-            reasoningModelId = prefs[Keys.REASONING_MODEL_ID] ?: BridgeProviderType.OPENAI.defaultModel,
-            reasoningEndpointUrl = prefs[Keys.REASONING_ENDPOINT_URL]
+            selectedModelId = prefs.getEncryptedString(Keys.SELECTED_MODEL_ID)
+                ?: BridgeProviderType.OPENAI.defaultModel,
+            selectedProfile = prefs.getEncryptedString(Keys.SELECTED_PROFILE) ?: "PRO",
+            safetyPolicy = prefs.getEncryptedString(Keys.SAFETY_POLICY) ?: "AUTO_SAFE_CONFIRM_SENSITIVE",
+            autonomousMobileOperatorMode = prefs.getEncryptedBoolean(Keys.AUTONOMOUS_OPERATOR_MODE) ?: true,
+            voiceAutoSpeak = prefs.getEncryptedBoolean(Keys.VOICE_AUTO_SPEAK) ?: false,
+            voiceSpeechRate = prefs.getEncryptedFloat(Keys.VOICE_SPEECH_RATE) ?: 1.0f,
+            voicePitch = prefs.getEncryptedFloat(Keys.VOICE_PITCH) ?: 1.0f,
+            backendGatewayUrl = prefs.getEncryptedString(Keys.BACKEND_GATEWAY_URL) ?: "",
+            optionalCloudSyncEnabled = prefs.getEncryptedBoolean(Keys.CLOUD_SYNC_ENABLED) ?: false,
+            memoryAutoCapture = prefs.getEncryptedBoolean(Keys.MEMORY_AUTO_CAPTURE) ?: true,
+            reasoningProviderId = prefs.getEncryptedString(Keys.REASONING_PROVIDER_ID)
+                ?: BridgeProviderType.OPENAI.id,
+            reasoningModelId = prefs.getEncryptedString(Keys.REASONING_MODEL_ID)
+                ?: BridgeProviderType.OPENAI.defaultModel,
+            reasoningEndpointUrl = prefs.getEncryptedString(Keys.REASONING_ENDPOINT_URL)
                 ?: BridgeProviderType.OPENAI.defaultEndpoint,
-            conversationOwnershipMode = prefs[Keys.CONVERSATION_OWNERSHIP_MODE]
+            conversationOwnershipMode = prefs.getEncryptedString(Keys.CONVERSATION_OWNERSHIP_MODE)
                 ?: ConversationOwnershipMode.PROVIDER_API_MANAGED.name,
-            enableStreamingResponses = prefs[Keys.ENABLE_STREAMING] ?: true,
-            observationCaptureMode = prefs[Keys.OBSERVATION_CAPTURE_MODE]
+            enableStreamingResponses = prefs.getEncryptedBoolean(Keys.ENABLE_STREAMING) ?: true,
+            observationCaptureMode = prefs.getEncryptedString(Keys.OBSERVATION_CAPTURE_MODE)
                 ?: ObservationCaptureMode.AFTER_ACTION.code,
-            screenshotRetentionPolicy = prefs[Keys.SCREENSHOT_RETENTION_POLICY]
+            screenshotRetentionPolicy = prefs.getEncryptedString(Keys.SCREENSHOT_RETENTION_POLICY)
                 ?: ScreenshotRetentionPolicy.IMMEDIATE_AFTER_TRANSMIT.code,
-            providerConversationId = prefs[Keys.PROVIDER_CONVERSATION_ID] ?: "",
-            lastProviderResponseId = prefs[Keys.LAST_PROVIDER_RESPONSE_ID] ?: "",
-            colabNotebookUrl = prefs[Keys.COLAB_NOTEBOOK_URL] ?: "https://colab.research.google.com/",
-            spikeDriveRootPath = prefs[Keys.SPIKE_DRIVE_ROOT_PATH]
+            providerConversationId = prefs.getEncryptedString(Keys.PROVIDER_CONVERSATION_ID) ?: "",
+            lastProviderResponseId = prefs.getEncryptedString(Keys.LAST_PROVIDER_RESPONSE_ID) ?: "",
+            colabNotebookUrl = prefs.getEncryptedString(Keys.COLAB_NOTEBOOK_URL)
+                ?: "https://colab.research.google.com/",
+            spikeDriveRootPath = prefs.getEncryptedString(Keys.SPIKE_DRIVE_ROOT_PATH)
                 ?: "/content/drive/MyDrive/SPIKE/teacher_student_v2",
-            maxRetryLimit = (prefs[Keys.MAX_RETRY_LIMIT] ?: 3).coerceIn(1, 6),
-            preserveOriginalWeightsLock = prefs[Keys.PRESERVE_WEIGHTS_LOCK] ?: true,
-            mcpServerPort = (prefs[Keys.MCP_SERVER_PORT] ?: 8765).coerceIn(1024, 65535),
-            mcpAddressName = prefs[Keys.MCP_ADDRESS_NAME] ?: "orion.open",
-            mcpPublicTunnelUrl = prefs[Keys.MCP_PUBLIC_TUNNEL_URL] ?: "",
-            mcpPublicBridgeEnabled = prefs[Keys.MCP_PUBLIC_BRIDGE_ENABLED] ?: false,
-            mcpRequireApprovalForSensitive = prefs[Keys.MCP_REQUIRE_APPROVAL_SENSITIVE] ?: true,
-            mcpScopeMode = prefs[Keys.MCP_SCOPE_MODE] ?: "ENTIRE_SCREEN",
-            mcpTargetAppPackage = prefs[Keys.MCP_TARGET_APP_PACKAGE] ?: "",
-            mcpTargetAppLabel = prefs[Keys.MCP_TARGET_APP_LABEL] ?: "",
-            peerAiMcpServerName = prefs[Keys.PEER_AI_MCP_SERVER_NAME] ?: "External AI MCP Server",
-            peerAiMcpServerUrl = prefs[Keys.PEER_AI_MCP_SERVER_URL] ?: "",
-            autonomyLevel = (prefs[Keys.AUTONOMY_LEVEL] ?: 2).coerceIn(0, 4),
-            allowExternalScreenTransmission = prefs[Keys.ALLOW_EXTERNAL_SCREEN_TRANSMISSION] ?: false,
-            themeMode = prefs[Keys.THEME_MODE] ?: "DARK",
-            spikeEndpointUrl = prefs[Keys.SPIKE_ENDPOINT_URL]
+            maxRetryLimit = (prefs.getEncryptedInt(Keys.MAX_RETRY_LIMIT) ?: 3).coerceIn(1, 6),
+            preserveOriginalWeightsLock = prefs.getEncryptedBoolean(Keys.PRESERVE_WEIGHTS_LOCK) ?: true,
+            mcpServerPort = (prefs.getEncryptedInt(Keys.MCP_SERVER_PORT) ?: 8765).coerceIn(1024, 65535),
+            mcpAddressName = prefs.getEncryptedString(Keys.MCP_ADDRESS_NAME) ?: "orion.open",
+            mcpPublicTunnelUrl = prefs.getEncryptedString(Keys.MCP_PUBLIC_TUNNEL_URL) ?: "",
+            mcpPublicBridgeEnabled = prefs.getEncryptedBoolean(Keys.MCP_PUBLIC_BRIDGE_ENABLED) ?: false,
+            mcpRequireApprovalForSensitive = prefs.getEncryptedBoolean(Keys.MCP_REQUIRE_APPROVAL_SENSITIVE) ?: true,
+            mcpScopeMode = prefs.getEncryptedString(Keys.MCP_SCOPE_MODE) ?: "ENTIRE_SCREEN",
+            mcpTargetAppPackage = prefs.getEncryptedString(Keys.MCP_TARGET_APP_PACKAGE) ?: "",
+            mcpTargetAppLabel = prefs.getEncryptedString(Keys.MCP_TARGET_APP_LABEL) ?: "",
+            peerAiMcpServerName = prefs.getEncryptedString(Keys.PEER_AI_MCP_SERVER_NAME)
+                ?: "External AI MCP Server",
+            peerAiMcpServerUrl = prefs.getEncryptedString(Keys.PEER_AI_MCP_SERVER_URL) ?: "",
+            autonomyLevel = (prefs.getEncryptedInt(Keys.AUTONOMY_LEVEL) ?: 2).coerceIn(0, 4),
+            allowExternalScreenTransmission = prefs.getEncryptedBoolean(Keys.ALLOW_EXTERNAL_SCREEN_TRANSMISSION) ?: false,
+            themeMode = prefs.getEncryptedString(Keys.THEME_MODE) ?: "DARK",
+            spikeEndpointUrl = prefs.getEncryptedString(Keys.SPIKE_ENDPOINT_URL)
                 ?: "http://127.0.0.1:8000/v1/chat/completions",
-            spikeModelId = prefs[Keys.SPIKE_MODEL_ID] ?: "spike-local",
-            spikeContextTokenLimit = (prefs[Keys.SPIKE_CONTEXT_TOKEN_LIMIT] ?: 4096).coerceIn(512, 32768)
+            spikeModelId = prefs.getEncryptedString(Keys.SPIKE_MODEL_ID) ?: "spike-local",
+            spikeContextTokenLimit = (prefs.getEncryptedInt(Keys.SPIKE_CONTEXT_TOKEN_LIMIT) ?: 4096).coerceIn(512, 32768)
         )
     }
 
@@ -174,24 +249,23 @@ class OrionPreferencesStore(private val context: Context) {
     ) {
         context.orionDataStore.edit { prefs ->
             val normalizedProvider = providerId.uppercase().trim()
-            val previousProvider = prefs[Keys.REASONING_PROVIDER_ID]
-            prefs[Keys.REASONING_PROVIDER_ID] = normalizedProvider
-            prefs[Keys.REASONING_MODEL_ID] = modelId.trim()
-            prefs[Keys.REASONING_ENDPOINT_URL] = endpointUrl.trim()
-            prefs[Keys.SELECTED_MODEL_ID] = modelId.trim()
-            prefs[Keys.CONVERSATION_OWNERSHIP_MODE] = ownershipMode.name
-            prefs[Keys.ENABLE_STREAMING] = enableStreaming
-            // Reset opaque conversation pointer only when the user explicitly switches AI providers
+            val previousProvider = prefs.getEncryptedString(Keys.REASONING_PROVIDER_ID)
+            prefs.putEncryptedString(Keys.REASONING_PROVIDER_ID, normalizedProvider)
+            prefs.putEncryptedString(Keys.REASONING_MODEL_ID, modelId.trim())
+            prefs.putEncryptedString(Keys.REASONING_ENDPOINT_URL, endpointUrl.trim())
+            prefs.putEncryptedString(Keys.SELECTED_MODEL_ID, modelId.trim())
+            prefs.putEncryptedString(Keys.CONVERSATION_OWNERSHIP_MODE, ownershipMode.name)
+            prefs.putEncryptedBoolean(Keys.ENABLE_STREAMING, enableStreaming)
             if (previousProvider != null && previousProvider != normalizedProvider) {
-                prefs[Keys.PROVIDER_CONVERSATION_ID] = ""
-                prefs[Keys.LAST_PROVIDER_RESPONSE_ID] = ""
+                prefs.putEncryptedString(Keys.PROVIDER_CONVERSATION_ID, "")
+                prefs.putEncryptedString(Keys.LAST_PROVIDER_RESPONSE_ID, "")
             }
         }
     }
 
     suspend fun setConversationOwnershipMode(mode: ConversationOwnershipMode) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.CONVERSATION_OWNERSHIP_MODE] = mode.name
+            prefs.putEncryptedString(Keys.CONVERSATION_OWNERSHIP_MODE, mode.name)
         }
     }
 
@@ -201,10 +275,10 @@ class OrionPreferencesStore(private val context: Context) {
         lastResponseId: String
     ) {
         context.orionDataStore.edit { prefs ->
-            val active = prefs[Keys.REASONING_PROVIDER_ID] ?: BridgeProviderType.OPENAI.id
+            val active = prefs.getEncryptedString(Keys.REASONING_PROVIDER_ID) ?: BridgeProviderType.OPENAI.id
             if (active.equals(providerId, ignoreCase = true)) {
-                prefs[Keys.PROVIDER_CONVERSATION_ID] = conversationId.trim()
-                prefs[Keys.LAST_PROVIDER_RESPONSE_ID] = lastResponseId.trim()
+                prefs.putEncryptedString(Keys.PROVIDER_CONVERSATION_ID, conversationId.trim())
+                prefs.putEncryptedString(Keys.LAST_PROVIDER_RESPONSE_ID, lastResponseId.trim())
             }
         }
     }
@@ -214,8 +288,8 @@ class OrionPreferencesStore(private val context: Context) {
         retentionPolicy: ScreenshotRetentionPolicy
     ) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.OBSERVATION_CAPTURE_MODE] = captureMode.code
-            prefs[Keys.SCREENSHOT_RETENTION_POLICY] = retentionPolicy.code
+            prefs.putEncryptedString(Keys.OBSERVATION_CAPTURE_MODE, captureMode.code)
+            prefs.putEncryptedString(Keys.SCREENSHOT_RETENTION_POLICY, retentionPolicy.code)
         }
     }
 
@@ -226,47 +300,52 @@ class OrionPreferencesStore(private val context: Context) {
         preserveWeightsLock: Boolean
     ) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.COLAB_NOTEBOOK_URL] = colabNotebookUrl.trim().ifBlank { "https://colab.research.google.com/" }
-            prefs[Keys.SPIKE_DRIVE_ROOT_PATH] = driveRootPath.trim()
-                .ifBlank { "/content/drive/MyDrive/SPIKE/teacher_student_v2" }
-            prefs[Keys.MAX_RETRY_LIMIT] = maxRetries.coerceIn(1, 6)
-            prefs[Keys.PRESERVE_WEIGHTS_LOCK] = preserveWeightsLock
+            prefs.putEncryptedString(
+                Keys.COLAB_NOTEBOOK_URL,
+                colabNotebookUrl.trim().ifBlank { "https://colab.research.google.com/" }
+            )
+            prefs.putEncryptedString(
+                Keys.SPIKE_DRIVE_ROOT_PATH,
+                driveRootPath.trim().ifBlank { "/content/drive/MyDrive/SPIKE/teacher_student_v2" }
+            )
+            prefs.putEncryptedInt(Keys.MAX_RETRY_LIMIT, maxRetries.coerceIn(1, 6))
+            prefs.putEncryptedBoolean(Keys.PRESERVE_WEIGHTS_LOCK, preserveWeightsLock)
         }
     }
 
     suspend fun setAutonomousMobileOperatorMode(enabled: Boolean) {
-        context.orionDataStore.edit { prefs -> prefs[Keys.AUTONOMOUS_OPERATOR_MODE] = enabled }
+        context.orionDataStore.edit { prefs -> prefs.putEncryptedBoolean(Keys.AUTONOMOUS_OPERATOR_MODE, enabled) }
     }
 
     suspend fun setSelectedModel(modelId: String) {
-        context.orionDataStore.edit { prefs -> prefs[Keys.SELECTED_MODEL_ID] = modelId }
+        context.orionDataStore.edit { prefs -> prefs.putEncryptedString(Keys.SELECTED_MODEL_ID, modelId) }
     }
 
     suspend fun setSelectedProfile(profile: String) {
-        context.orionDataStore.edit { prefs -> prefs[Keys.SELECTED_PROFILE] = profile }
+        context.orionDataStore.edit { prefs -> prefs.putEncryptedString(Keys.SELECTED_PROFILE, profile) }
     }
 
     suspend fun setSafetyPolicy(policy: String) {
-        context.orionDataStore.edit { prefs -> prefs[Keys.SAFETY_POLICY] = policy }
+        context.orionDataStore.edit { prefs -> prefs.putEncryptedString(Keys.SAFETY_POLICY, policy) }
     }
 
     suspend fun setVoiceSettings(autoSpeak: Boolean, speechRate: Float, pitch: Float) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.VOICE_AUTO_SPEAK] = autoSpeak
-            prefs[Keys.VOICE_SPEECH_RATE] = speechRate.coerceIn(0.5f, 2.0f)
-            prefs[Keys.VOICE_PITCH] = pitch.coerceIn(0.5f, 2.0f)
+            prefs.putEncryptedBoolean(Keys.VOICE_AUTO_SPEAK, autoSpeak)
+            prefs.putEncryptedFloat(Keys.VOICE_SPEECH_RATE, speechRate.coerceIn(0.5f, 2.0f))
+            prefs.putEncryptedFloat(Keys.VOICE_PITCH, pitch.coerceIn(0.5f, 2.0f))
         }
     }
 
     suspend fun setBackendConfiguration(gatewayUrl: String, cloudSyncEnabled: Boolean) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.BACKEND_GATEWAY_URL] = gatewayUrl.trim()
-            prefs[Keys.CLOUD_SYNC_ENABLED] = cloudSyncEnabled
+            prefs.putEncryptedString(Keys.BACKEND_GATEWAY_URL, gatewayUrl.trim())
+            prefs.putEncryptedBoolean(Keys.CLOUD_SYNC_ENABLED, cloudSyncEnabled)
         }
     }
 
     suspend fun setMemoryAutoCapture(enabled: Boolean) {
-        context.orionDataStore.edit { prefs -> prefs[Keys.MEMORY_AUTO_CAPTURE] = enabled }
+        context.orionDataStore.edit { prefs -> prefs.putEncryptedBoolean(Keys.MEMORY_AUTO_CAPTURE, enabled) }
     }
 
     suspend fun setMcpServerConfiguration(
@@ -276,12 +355,12 @@ class OrionPreferencesStore(private val context: Context) {
         addressName: String? = null
     ) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.MCP_SERVER_PORT] = port.coerceIn(1024, 65535)
+            prefs.putEncryptedInt(Keys.MCP_SERVER_PORT, port.coerceIn(1024, 65535))
             if (addressName != null) {
-                prefs[Keys.MCP_ADDRESS_NAME] = addressName.trim()
+                prefs.putEncryptedString(Keys.MCP_ADDRESS_NAME, addressName.trim())
             }
-            prefs[Keys.MCP_PUBLIC_TUNNEL_URL] = publicTunnelUrl.trim()
-            prefs[Keys.MCP_REQUIRE_APPROVAL_SENSITIVE] = requireApprovalForSensitive
+            prefs.putEncryptedString(Keys.MCP_PUBLIC_TUNNEL_URL, publicTunnelUrl.trim())
+            prefs.putEncryptedBoolean(Keys.MCP_REQUIRE_APPROVAL_SENSITIVE, requireApprovalForSensitive)
         }
     }
 
@@ -290,14 +369,14 @@ class OrionPreferencesStore(private val context: Context) {
         publicTunnelUrl: String
     ) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.MCP_ADDRESS_NAME] = addressName.trim()
-            prefs[Keys.MCP_PUBLIC_TUNNEL_URL] = publicTunnelUrl.trim()
+            prefs.putEncryptedString(Keys.MCP_ADDRESS_NAME, addressName.trim())
+            prefs.putEncryptedString(Keys.MCP_PUBLIC_TUNNEL_URL, publicTunnelUrl.trim())
         }
     }
 
     suspend fun setMcpPublicBridgeEnabled(enabled: Boolean) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.MCP_PUBLIC_BRIDGE_ENABLED] = enabled
+            prefs.putEncryptedBoolean(Keys.MCP_PUBLIC_BRIDGE_ENABLED, enabled)
         }
     }
 
@@ -312,28 +391,37 @@ class OrionPreferencesStore(private val context: Context) {
             } else {
                 "ENTIRE_SCREEN"
             }
-            prefs[Keys.MCP_SCOPE_MODE] = normalized
-            prefs[Keys.MCP_TARGET_APP_PACKAGE] = if (normalized == "SELECTED_APP") targetAppPackage.trim() else ""
-            prefs[Keys.MCP_TARGET_APP_LABEL] = if (normalized == "SELECTED_APP") targetAppLabel.trim() else ""
+            prefs.putEncryptedString(Keys.MCP_SCOPE_MODE, normalized)
+            prefs.putEncryptedString(
+                Keys.MCP_TARGET_APP_PACKAGE,
+                if (normalized == "SELECTED_APP") targetAppPackage.trim() else ""
+            )
+            prefs.putEncryptedString(
+                Keys.MCP_TARGET_APP_LABEL,
+                if (normalized == "SELECTED_APP") targetAppLabel.trim() else ""
+            )
         }
     }
 
     suspend fun setPeerAiMcpServer(serverName: String, serverUrl: String) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.PEER_AI_MCP_SERVER_NAME] = serverName.trim().ifBlank { "External AI MCP Server" }
-            prefs[Keys.PEER_AI_MCP_SERVER_URL] = serverUrl.trim()
+            prefs.putEncryptedString(
+                Keys.PEER_AI_MCP_SERVER_NAME,
+                serverName.trim().ifBlank { "External AI MCP Server" }
+            )
+            prefs.putEncryptedString(Keys.PEER_AI_MCP_SERVER_URL, serverUrl.trim())
         }
     }
 
     suspend fun setAutonomyLevel(level: Int) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.AUTONOMY_LEVEL] = level.coerceIn(0, 4)
+            prefs.putEncryptedInt(Keys.AUTONOMY_LEVEL, level.coerceIn(0, 4))
         }
     }
 
     suspend fun setAllowExternalScreenTransmission(allowed: Boolean) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.ALLOW_EXTERNAL_SCREEN_TRANSMISSION] = allowed
+            prefs.putEncryptedBoolean(Keys.ALLOW_EXTERNAL_SCREEN_TRANSMISSION, allowed)
         }
     }
 
@@ -344,7 +432,7 @@ class OrionPreferencesStore(private val context: Context) {
             else -> "DARK"
         }
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.THEME_MODE] = normalized
+            prefs.putEncryptedString(Keys.THEME_MODE, normalized)
         }
     }
 
@@ -354,9 +442,12 @@ class OrionPreferencesStore(private val context: Context) {
         contextTokenLimit: Int
     ) {
         context.orionDataStore.edit { prefs ->
-            prefs[Keys.SPIKE_ENDPOINT_URL] = endpointUrl.trim().ifBlank { "http://127.0.0.1:8000/v1/chat/completions" }
-            prefs[Keys.SPIKE_MODEL_ID] = modelId.trim().ifBlank { "spike-local" }
-            prefs[Keys.SPIKE_CONTEXT_TOKEN_LIMIT] = contextTokenLimit.coerceIn(512, 32768)
+            prefs.putEncryptedString(
+                Keys.SPIKE_ENDPOINT_URL,
+                endpointUrl.trim().ifBlank { "http://127.0.0.1:8000/v1/chat/completions" }
+            )
+            prefs.putEncryptedString(Keys.SPIKE_MODEL_ID, modelId.trim().ifBlank { "spike-local" })
+            prefs.putEncryptedInt(Keys.SPIKE_CONTEXT_TOKEN_LIMIT, contextTokenLimit.coerceIn(512, 32768))
         }
     }
 }

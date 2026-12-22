@@ -1,0 +1,31 @@
+{
+  "name": "orion-mcp-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Orion MVP Core — MCP filesystem server for Claude with tiered risk permissions, symlink-safe path validation, Postgres approval queue, and append-only audit logging.",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "dev": "tsc -p tsconfig.json && node dist/server.js",
+    "migrate": "node dist/db/migrate.js",
+    "cli": "node dist/cli.js",
+    "adapters": "node dist/adapters/httpServer.js",
+    "test": "node --test dist/test/pipeline.test.js dist/test/adapters.test.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "dotenv": "^16.5.0",
+    "pg": "^8.15.6",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.11.14",
+    "typescript": "^5.8.3"
+  }
+}
