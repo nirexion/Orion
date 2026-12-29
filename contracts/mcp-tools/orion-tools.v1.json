@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "1.0.0",
+  "protocol": "mcp-streamable-http",
+  "productRules": {
+    "noLlm": true,
+    "noConversationStorage": true,
+    "lowSpecTargetRamMb": 90,
+    "zeroPcWorkflow": true
+  },
+  "riskTiers": {
+    "T0": "Read-only metadata or compact semantic screen summary (auto-run when scoped)",
+    "T1": "Reversible native Android intent or UI action (auto-run when scoped)",
+    "T2": "Sensitive, financial, communication-send, or destructive action (requires explicit one-tap human approval on device)"
+  },
+  "tools": [
+    { "name": "device.get_status", "tier": "T0", "scope": "device:read", "readOnly": true, "destructive": false, "description": "Battery %, charging, network state, screen state, and foreground package." },
+    { "name": "device.list_apps", "tier": "T0", "scope": "device:read", "readOnly": true, "destructive": false, "description": "Launchable apps visible via manifest <queries> declarations." },
+    { "name": "device.get_clipboard_meta", "tier": "T0", "scope": "device:read", "readOnly": true, "destructive": false, "description": "Clipboard byte length and MIME type only (never raw content)." },
+    { "name": "action.get_status", "tier": "T0", "scope": "device:read", "readOnly": true, "destructive": false, "description": "Fetches status of a pending or decided T2 action_id." },
+    { "name": "android.open_app", "tier": "T1", "scope": "device:actions", "readOnly": false, "destructive": false, "description": "Launches an installed app by package name." },
+    { "name": "android.open_url", "tier": "T1", "scope": "device:actions", "readOnly": false, "destructive": false, "description": "Opens an allowlisted https:// URL in the default browser." },
+    { "name": "android.set_alarm", "tier": "T1", "scope": "device:actions", "readOnly": false, "destructive": false, "description": "Creates an alarm using AlarmClock.ACTION_SET_ALARM." },
+    { "name": "android.set_timer", "tier": "T1", "scope": "device:actions", "readOnly": false, "destructive": false, "description": "Starts a countdown timer using AlarmClock.ACTION_SET_TIMER." },
+    { "name": "android.create_draft_message", "tier": "T1", "scope": "device:actions", "readOnly": false, "destructive": false, "description": "Opens SMS or email composer pre-filled (never auto-sends)." },
+    { "name": "android.media_control", "tier": "T1", "scope": "device:actions", "readOnly": false, "destructive": false, "description": "Play/pause/next/previous media key or volume step." },
+    { "name": "android.share_text", "tier": "T1", "scope": "device:actions", "readOnly": false, "destructive": false, "description": "Opens the system share sheet for plain text." },
+    { "name": "ui.get_screen_tree", "tier": "T0", "scope": "device:ui", "readOnly": true, "destructive": false, "description": "Returns pruned Accessibility UI tree (<=120 nodes, <=24 KB, passwords masked, denylist enforced)." },
+    { "name": "ui.tap_node", "tier": "T1", "scope": "device:ui", "readOnly": false, "destructive": false, "escalatesToT2OnSensitiveLabels": true, "description": "Clicks a visible node by nodeId; escalates to T2 on send/pay/delete/confirm verbs." },
+    { "name": "ui.type_text", "tier": "T1", "scope": "device:ui", "readOnly": false, "destructive": false, "description": "Enters text into focused editable node (blocked on password inputs)." },
+    { "name": "ui.scroll", "tier": "T1", "scope": "device:ui", "readOnly": false, "destructive": false, "description": "Scrolls visible container up/down/left/right." },
+    { "name": "ui.global_action", "tier": "T1", "scope": "device:ui", "readOnly": false, "destructive": false, "description": "Performs back, home, recents, or notifications global action." },
+    { "name": "comms.send_confirmation", "tier": "T2", "scope": "device:sensitive", "readOnly": false, "destructive": true, "description": "Explicitly requests human approval before triggering a sensitive send/confirm action." }
+  ]
+}

@@ -549,14 +549,14 @@ class OrionOverlayService : Service() {
             val intent = Intent(context, OrionOverlayService::class.java).apply {
                 action = ACTION_START_OVERLAY
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
 
         fun stopOverlay(context: Context) {
             val intent = Intent(context, OrionOverlayService::class.java).apply {
                 action = ACTION_STOP_OVERLAY
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
 
         fun syncTelemetry(context: Context) {

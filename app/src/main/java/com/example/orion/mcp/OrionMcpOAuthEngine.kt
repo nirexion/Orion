@@ -47,7 +47,8 @@ class OrionMcpOAuthEngine(
         val state: String,
         val scope: String,
         val resource: String,
-        val expiresAtMs: Long
+        val expiresAtMs: Long,
+        @Volatile var failedAttempts: Int = 0
     )
 
     private data class IssuedAuthCode(
@@ -110,6 +111,7 @@ class OrionMcpOAuthEngine(
     private val authCodes = ConcurrentHashMap<String, IssuedAuthCode>()
     private val accessTokens = ConcurrentHashMap<String, IssuedAccessToken>()
     private val refreshTokens = ConcurrentHashMap<String, IssuedRefreshToken>()
+    private val usedRefreshTokenHashes = ConcurrentHashMap<String, Pair<String, Long>>() // sha256 -> (clientId, expiresAtMs)
 
     fun buildProtectedResourceMetadata(origin: String, resourcePath: String = "/mcp"): String {
         val cleanOrigin = origin.trimEnd('/')
@@ -175,6 +177,10 @@ class OrionMcpOAuthEngine(
 
         val clientId = "orion_cli_${randomToken(18)}"
         val now = System.currentTimeMillis()
+        if (registeredClients.size >= MAX_REGISTERED_CLIENTS) {
+            val oldest = registeredClients.entries.minByOrNull { it.value.createdAtMs }?.key
+            if (oldest != null) registeredClients.remove(oldest)
+        }
         val client = RegisteredOAuthClient(
             clientId = clientId,
             clientName = clientName,
@@ -298,6 +304,23 @@ class OrionMcpOAuthEngine(
 
         val expectedPairingToken = pairingTokenProvider().trim()
         if (!constantTimeEquals(suppliedToken, expectedPairingToken)) {
+            val attempts = synchronized(pending) {
+                pending.failedAttempts += 1
+                pending.failedAttempts
+            }
+            if (attempts >= MAX_CONSENT_ATTEMPTS) {
+                pendingNonces.remove(nonce)
+                return OAuthHttpReply(
+                    statusCode = 429,
+                    statusText = "Too Many Requests",
+                    contentType = "text/html; charset=utf-8",
+                    body = renderErrorHtml(
+                        "Authorization Session Locked",
+                        "Too many invalid pairing token attempts. Restart authorization from your AI client."
+                    ),
+                    extraHeaders = NO_STORE_HEADERS
+                )
+            }
             return OAuthHttpReply(
                 statusCode = 401,
                 statusText = "Unauthorized",
@@ -400,6 +423,12 @@ class OrionMcpOAuthEngine(
         if (refreshToken.isEmpty()) {
             return jsonError(400, "invalid_request", "Missing refresh_token.")
         }
+        val tokenHash = sha256Base64Url(refreshToken)
+        val reusedEntry = usedRefreshTokenHashes[tokenHash]
+        if (reusedEntry != null) {
+            revokeClientTokens(reusedEntry.first)
+            return jsonError(400, "invalid_grant", "Refresh token reuse detected. Client session revoked.")
+        }
         val existing = refreshTokens.remove(refreshToken)
             ?: return jsonError(400, "invalid_grant", "Refresh token is invalid or revoked.")
         if (System.currentTimeMillis() > existing.expiresAtMs) {
@@ -408,6 +437,7 @@ class OrionMcpOAuthEngine(
         if (clientId.isNotEmpty() && clientId != existing.clientId) {
             return jsonError(400, "invalid_grant", "client_id does not match refresh token.")
         }
+        usedRefreshTokenHashes[tokenHash] = existing.clientId to existing.expiresAtMs
 
         return issueTokenPairResponse(
             clientId = existing.clientId,
@@ -501,11 +531,17 @@ class OrionMcpOAuthEngine(
         )
     }
 
+    fun revokeClientTokens(clientId: String) {
+        accessTokens.entries.removeIf { it.value.clientId == clientId }
+        refreshTokens.entries.removeIf { it.value.clientId == clientId }
+    }
+
     fun revokeAllTokens() {
         pendingNonces.clear()
         authCodes.clear()
         accessTokens.clear()
         refreshTokens.clear()
+        usedRefreshTokenHashes.clear()
     }
 
     fun activeAccessTokenCount(): Int {
@@ -561,6 +597,7 @@ class OrionMcpOAuthEngine(
         authCodes.entries.removeIf { nowMs > it.value.expiresAtMs }
         accessTokens.entries.removeIf { nowMs > it.value.expiresAtMs }
         refreshTokens.entries.removeIf { nowMs > it.value.expiresAtMs }
+        usedRefreshTokenHashes.entries.removeIf { nowMs > it.value.second }
     }
 
     private fun parseBodyParams(rawBody: String, contentType: String): Map<String, String> {
@@ -679,6 +716,14 @@ class OrionMcpOAuthEngine(
         private const val AUTH_CODE_TTL_MS = 5 * 60_000L
         private const val ACCESS_TOKEN_TTL_MS = 60 * 60_000L
         private const val REFRESH_TOKEN_TTL_MS = 24 * 60 * 60_000L
+        private const val MAX_CONSENT_ATTEMPTS = 5
+        private const val MAX_REGISTERED_CLIENTS = 500
+
+        private fun sha256Base64Url(input: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(input.toByteArray(StandardCharsets.UTF_8))
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+        }
 
         private val NO_STORE_HEADERS = mapOf(
             "Cache-Control" to "no-store",

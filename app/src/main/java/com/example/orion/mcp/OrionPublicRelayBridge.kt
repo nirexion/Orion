@@ -78,7 +78,7 @@ class OrionPublicRelayBridge(
 
     fun connect(gatewayBaseUrl: String): Result<String> = runCatching {
         val normalizedBase = normalizePublicGatewayBaseUrl(gatewayBaseUrl)
-            ?: error("Enter a valid public https:// gateway URL (for example https://orion-mcp.yourname.workers.dev or https://orion.open).")
+            ?: error("Enter your deployed public https:// gateway URL (for example https://orion-gateway.yourname.workers.dev or https://your-service.run.app).")
 
         disconnectInternal(notifyOffline = false)
         activeGatewayHttpBase = normalizedBase
@@ -138,7 +138,7 @@ class OrionPublicRelayBridge(
         val uri = runCatching { URI(gatewayBase) }.getOrNull()
         val forwardedProto = uri?.scheme?.lowercase() ?: "https"
         val forwardedHost = buildString {
-            append(uri?.host ?: "orion.open")
+            append(uri?.host ?: "")
             val port = uri?.port ?: -1
             val defaultPort = if (forwardedProto == "https") 443 else 80
             if (port > 0 && port != defaultPort) append(":$port")

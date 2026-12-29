@@ -1,0 +1,227 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPastOrNowTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.killSwitchActive is bool &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+             (!('defaultDeviceId' in data) || (data.defaultDeviceId is string && isValidId(data.defaultDeviceId))) &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidDeviceRecord(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.platform == 'android' &&
+             data.osVersion is string && data.osVersion.size() >= 1 && data.osVersion.size() <= 32 &&
+             data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32 &&
+             (!('publicKeyPem' in data) || (data.publicKeyPem is string && data.publicKeyPem.size() <= 1024)) &&
+             data.status in ['online', 'offline', 'paused'] &&
+             data.capabilities is list && data.capabilities.size() <= 32 &&
+             (data.capabilities.size() == 0 || data.capabilities[0] is string) &&
+             data.policyVersion is int && data.policyVersion >= 1 && data.policyVersion <= 1000000 &&
+             isValidPastOrNowTimestamp(data.lastSeenAt) &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidOAuthGrant(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.clientId is string && data.clientId.size() >= 1 && data.clientId.size() <= 128 &&
+             data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 80 &&
+             data.deviceId is string && isValidId(data.deviceId) &&
+             data.scopes is list && data.scopes.size() >= 1 && data.scopes.size() <= 8 &&
+             (data.scopes.size() == 0 || data.scopes[0] is string) &&
+             data.status in ['active', 'revoked'] &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.lastUsedAt) &&
+             (!('revokedAt' in data) || isValidPastOrNowTimestamp(data.revokedAt));
+    }
+
+    function isValidPendingAction(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.commandId is string && data.commandId.size() >= 1 && data.commandId.size() <= 128 &&
+             data.deviceId is string && isValidId(data.deviceId) &&
+             data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 80 &&
+             data.tool is string && data.tool.size() >= 1 && data.tool.size() <= 80 &&
+             data.tier == 'T2' &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 280 &&
+             data.argsHash is string && data.argsHash.size() >= 16 && data.argsHash.size() <= 128 &&
+             data.status in ['pending', 'approved', 'denied', 'expired', 'executed'] &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             data.expiresAt is timestamp &&
+             (!('decidedAt' in data) || isValidPastOrNowTimestamp(data.decidedAt));
+    }
+
+    function isValidAuditEvent(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.deviceId is string && isValidId(data.deviceId) &&
+             data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 80 &&
+             data.tool is string && data.tool.size() >= 1 && data.tool.size() <= 80 &&
+             data.tier in ['T0', 'T1', 'T2'] &&
+             data.decision in ['auto_run', 'awaiting_approval', 'approved_executed', 'denied', 'blocked_policy', 'failed'] &&
+             data.ok is bool &&
+             (!('errorCode' in data) || (data.errorCode is string && data.errorCode.size() <= 64)) &&
+             data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 600000 &&
+             isValidPastOrNowTimestamp(data.createdAt);
+    }
+
+    // --- /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().keys().hasAll(['userId', 'killSwitchActive', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'killSwitchActive', 'defaultDeviceId', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['killSwitchActive', 'defaultDeviceId', 'email', 'updatedAt'])
+                       );
+
+      allow delete: if false;
+
+      // --- /users/{userId}/devices/{deviceId} ---
+      match /devices/{deviceId} {
+        allow get: if isValidId(userId) && isValidId(deviceId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+                         isValidId(deviceId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'platform', 'osVersion', 'appVersion', 'status', 'capabilities', 'policyVersion', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'platform', 'osVersion', 'appVersion', 'publicKeyPem', 'status', 'capabilities', 'policyVersion', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                         isValidDeviceRecord(incoming(), userId);
+
+        allow update: if isValidId(userId) &&
+                         isValidId(deviceId) &&
+                         isOwner(userId) &&
+                         isValidDeviceRecord(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().platform == existing().platform &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Heartbeat / status update
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastSeenAt', 'updatedAt']) ||
+                           // Action: Metadata / capability / key rotation update
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'osVersion', 'appVersion', 'publicKeyPem', 'status', 'capabilities', 'policyVersion', 'lastSeenAt', 'updatedAt'])
+                         );
+
+        allow delete: if isValidId(userId) && isValidId(deviceId) && isOwner(userId);
+      }
+
+      // --- /users/{userId}/oauthGrants/{grantId} ---
+      // Created exclusively by the backend OAuth 2.1 Authorization Server (Admin SDK).
+      // Owner may read and revoke (never widen scopes or forge grants).
+      match /oauthGrants/{grantId} {
+        allow get: if isValidId(userId) && isValidId(grantId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if false;
+
+        allow update: if isValidId(userId) &&
+                         isValidId(grantId) &&
+                         isOwner(userId) &&
+                         isValidOAuthGrant(incoming(), userId) &&
+                         existing().status == 'active' &&
+                         incoming().status == 'revoked' &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedAt']) &&
+                         isValidPastOrNowTimestamp(incoming().revokedAt);
+
+        allow delete: if isValidId(userId) && isValidId(grantId) && isOwner(userId);
+      }
+
+      // --- /users/{userId}/pendingActions/{actionId} ---
+      // Created exclusively by backend command router when tier == T2.
+      // Owner may approve or deny ONCE while status == 'pending' and not expired.
+      match /pendingActions/{actionId} {
+        allow get: if isValidId(userId) && isValidId(actionId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if false;
+
+        allow update: if isValidId(userId) &&
+                         isValidId(actionId) &&
+                         isOwner(userId) &&
+                         isValidPendingAction(incoming(), userId) &&
+                         existing().status == 'pending' &&
+                         request.time < existing().expiresAt &&
+                         incoming().status in ['approved', 'denied'] &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAt']) &&
+                         isValidPastOrNowTimestamp(incoming().decidedAt);
+
+        allow delete: if false;
+      }
+
+      // --- /users/{userId}/auditLog/{eventId} ---
+      // Append-only metadata-only audit trail. Updates and deletes are permanently forbidden.
+      match /auditLog/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+                         isValidId(eventId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'deviceId', 'clientName', 'tool', 'tier', 'decision', 'ok', 'durationMs', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'deviceId', 'clientName', 'tool', 'tier', 'decision', 'ok', 'errorCode', 'durationMs', 'createdAt']) &&
+                         isValidAuditEvent(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // Server-only OAuth 2.1 DCR registry and PKCE authorization codes
+    match /oauthClients/{clientId} {
+      allow read, write: if false;
+    }
+
+    match /oauthCodes/{codeHash} {
+      allow read, write: if false;
+    }
+  }
+}

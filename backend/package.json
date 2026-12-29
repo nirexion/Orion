@@ -1,0 +1,26 @@
+{
+  "name": "orion-mcp-cloud-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Orion production TypeScript/Node.js MCP gateway for Cloud Run connecting official AI assistants (ChatGPT, Claude, Gemini) to Android devices over WSS with OAuth 2.1, strict risk-tier policy enforcement, and zero LLM inference.",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "ws": "^8.18.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/ws": "^8.5.14",
+    "typescript": "^5.8.3"
+  }
+}

@@ -127,7 +127,11 @@ jobs:
         if: ${{ github.event.inputs.build_profile != 'debug-only' }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Prepare Direct Installable Raw APK Files
+      - name: Build Signed Release AAB (Google Play Bundle)
+        if: ${{ github.event.inputs.build_profile != 'debug-only' }}
+        run: ./gradlew :app:bundleRelease --stacktrace
+
+      - name: Prepare Direct Installable Raw APK & AAB Files
         run: |
           mkdir -p dist
           if [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
@@ -136,7 +140,10 @@ jobs:
           if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
             cp "app/build/outputs/apk/release/app-release.apk" "dist/Orion-release.apk"
           fi
-          ls -lh dist/*.apk
+          if [ -f "app/build/outputs/bundle/release/app-release.aab" ]; then
+            cp "app/build/outputs/bundle/release/app-release.aab" "dist/Orion-release.aab"
+          fi
+          ls -lh dist/*
 
       - name: Verify APK Integrity, Alignment & Signature
         run: |
@@ -159,6 +166,11 @@ jobs:
             "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$APK"
             sha256sum "$APK" | tee -a dist/checksums.txt
           done
+          for AAB in dist/*.aab; do
+            echo "=== Verifying $AAB ==="
+            unzip -tqq "$AAB"
+            sha256sum "$AAB" | tee -a dist/checksums.txt
+          done
 
       - name: Upload Raw Orion Debug APK (Unzipped .apk)
         if: ${{ github.event.inputs.build_profile != 'release-only' }}
@@ -176,6 +188,16 @@ jobs:
         with:
           name: Orion-release.apk
           path: dist/Orion-release.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Orion Signed Release AAB (Play Store Bundle)
+        if: ${{ github.event.inputs.build_profile != 'debug-only' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: Orion-release.aab
+          path: dist/Orion-release.aab
           archive: false
           if-no-files-found: error
           retention-days: 30

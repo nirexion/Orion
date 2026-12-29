@@ -1,0 +1,89 @@
+{
+  "description": "Google Cloud Monitoring alert policies for Orion MCP Cloud Backend (import via gcloud alpha monitoring policies create).",
+  "policies": [
+    {
+      "displayName": "Orion Backend — High HTTP 5xx Error Rate",
+      "combiner": "OR",
+      "conditions": [
+        {
+          "displayName": "Cloud Run 5xx > 2% over 5 minutes",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_run_revision\" AND metric.type=\"run.googleapis.com/request_count\" AND metric.labels.response_code_class=\"5xx\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 5,
+            "duration": "300s",
+            "aggregations": [
+              {
+                "alignmentPeriod": "60s",
+                "perSeriesAligner": "ALIGN_SUM"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "displayName": "Orion Backend — Elevated P95 Request Latency",
+      "combiner": "OR",
+      "conditions": [
+        {
+          "displayName": "Cloud Run p95 latency > 2000ms for 5 minutes",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_run_revision\" AND metric.type=\"run.googleapis.com/request_latencies\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 2000,
+            "duration": "300s",
+            "aggregations": [
+              {
+                "alignmentPeriod": "60s",
+                "perSeriesAligner": "ALIGN_PERCENTILE_95"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "displayName": "Orion Backend — Auth & Security Event Spike",
+      "combiner": "OR",
+      "conditions": [
+        {
+          "displayName": "401/403/429 spike (> 50 requests/5m)",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_run_revision\" AND metric.type=\"run.googleapis.com/request_count\" AND metric.labels.response_code_class=\"4xx\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 50,
+            "duration": "300s",
+            "aggregations": [
+              {
+                "alignmentPeriod": "60s",
+                "perSeriesAligner": "ALIGN_SUM"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "displayName": "Orion Backend — Health Probe Failure",
+      "combiner": "OR",
+      "conditions": [
+        {
+          "displayName": "Uptime check failed on /health",
+          "conditionThreshold": {
+            "filter": "metric.type=\"monitoring.googleapis.com/uptime_check/check_passed\" AND resource.type=\"uptime_url\"",
+            "comparison": "COMPARISON_LT",
+            "thresholdValue": 1,
+            "duration": "180s",
+            "aggregations": [
+              {
+                "alignmentPeriod": "60s",
+                "perSeriesAligner": "ALIGN_FRACTION_TRUE"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

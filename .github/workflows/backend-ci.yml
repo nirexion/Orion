@@ -1,0 +1,81 @@
+name: Orion Backend CI (TypeScript MCP, Security & Container)
+
+on:
+  push:
+    branches: [main, master, "release/**", "feature/**"]
+    paths:
+      - "backend/**"
+      - "contracts/**"
+      - "orion-cloud-gateway/**"
+      - "infra/**"
+      - ".github/workflows/backend-ci.yml"
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "backend/**"
+      - "contracts/**"
+      - "orion-cloud-gateway/**"
+      - "infra/**"
+      - ".github/workflows/backend-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-backend:
+    name: Typecheck, Unit/MCP Tests, Audit & Docker Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install Exact Lockfile Dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: TypeScript Strict Typecheck
+        run: npm run typecheck
+
+      - name: Compile Production Bundle
+        run: npm run build
+
+      - name: Run Unit, MCP Integration, Provider & Security Audit Tests
+        run: npm test
+
+      - name: Production Dependency Security Audit
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Validate Cloud Gateway Tests & Syntax
+        working-directory: .
+        run: |
+          node --test orion-cloud-gateway/node/server.test.mjs
+          node --test orion-cloud-gateway/ai-orchestrator/server.test.mjs
+          node --check orion-cloud-gateway/shared/mcp-edge-core.mjs
+          node --check orion-cloud-gateway/cloudflare/worker.js
+
+      - name: Verify Backend Docker Image Build
+        working-directory: .
+        run: docker build -t orion-mcp-backend:ci-${GITHUB_SHA::7} ./backend
+
+      - name: Validate Infra Shell Scripts & JSON Configs
+        working-directory: .
+        run: |
+          bash -n infra/cloud-run/deploy.sh
+          bash -n infra/cloud-run/rollback.sh
+          bash -n infra/android/bump-version.sh
+          node -e '
+            const fs = require("node:fs");
+            for (const f of [
+              "infra/monitoring/alerts.json",
+              "infra/monitoring/dashboard.json",
+              "infra/cost-control/artifact-cleanup-policy.json"
+            ]) JSON.parse(fs.readFileSync(f, "utf8"));
+            console.log("All infra JSON configs valid.");
+          '

@@ -128,8 +128,9 @@ class OrionInAppUpdateCoordinator(
     context: Context,
     private val updateResultLauncher: ActivityResultLauncher<IntentSenderRequest>
 ) {
-    private val appUpdateManager: AppUpdateManager =
+    private val appUpdateManager: AppUpdateManager? = runCatching {
         AppUpdateManagerFactory.create(context.applicationContext)
+    }.getOrNull()
 
     @Volatile
     private var cachedUpdateInfo: AppUpdateInfo? = null
@@ -148,8 +149,21 @@ class OrionInAppUpdateCoordinator(
             )
         }
 
-        appUpdateManager.appUpdateInfo
-            .addOnSuccessListener { info ->
+        val manager = appUpdateManager
+        if (manager == null) {
+            OrionInAppUpdateBus.publish {
+                it.copy(
+                    status = InAppUpdateStatus.PLAY_UNAVAILABLE,
+                    statusMessage = "Google Play Store is unavailable on this device.",
+                    lastCheckedAtMs = System.currentTimeMillis()
+                )
+            }
+            return
+        }
+
+        runCatching {
+            manager.appUpdateInfo
+                .addOnSuccessListener { info ->
                 cachedUpdateInfo = info
                 val availability = info.updateAvailability()
                 val immediateAllowed = info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)
@@ -203,17 +217,26 @@ class OrionInAppUpdateCoordinator(
                     }
                 }
             }
-            .addOnFailureListener { throwable ->
-                val errorCode = (throwable as? InstallException)?.errorCode
-                val (status, message) = OrionInAppUpdateBus.mapPlayErrorMessage(errorCode)
-                OrionInAppUpdateBus.publish {
-                    it.copy(
-                        status = status,
-                        statusMessage = message,
-                        lastCheckedAtMs = System.currentTimeMillis()
-                    )
+                .addOnFailureListener { throwable ->
+                    val errorCode = (throwable as? InstallException)?.errorCode
+                    val (status, message) = OrionInAppUpdateBus.mapPlayErrorMessage(errorCode)
+                    OrionInAppUpdateBus.publish {
+                        it.copy(
+                            status = status,
+                            statusMessage = message,
+                            lastCheckedAtMs = System.currentTimeMillis()
+                        )
+                    }
                 }
+        }.onFailure {
+            OrionInAppUpdateBus.publish {
+                it.copy(
+                    status = InAppUpdateStatus.PLAY_UNAVAILABLE,
+                    statusMessage = "Google Play In-App Updates API is unavailable on this device.",
+                    lastCheckedAtMs = System.currentTimeMillis()
+                )
             }
+        }
     }
 
     /**
@@ -221,20 +244,26 @@ class OrionInAppUpdateCoordinator(
      * to resume any immediate update that stalled while the app was backgrounded.
      */
     fun resumeStalledUpdateIfNeeded() {
-        appUpdateManager.appUpdateInfo
-            .addOnSuccessListener { info ->
-                cachedUpdateInfo = info
-                if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
-                    OrionInAppUpdateBus.publish {
-                        it.copy(
-                            status = InAppUpdateStatus.UPDATE_IN_PROGRESS,
-                            availableVersionCode = info.availableVersionCode(),
-                            statusMessage = "Resuming Google Play immediate update…"
-                        )
+        val manager = appUpdateManager ?: return
+        runCatching {
+            manager.appUpdateInfo
+                .addOnSuccessListener { info ->
+                    cachedUpdateInfo = info
+                    if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
+                        OrionInAppUpdateBus.publish {
+                            it.copy(
+                                status = InAppUpdateStatus.UPDATE_IN_PROGRESS,
+                                availableVersionCode = info.availableVersionCode(),
+                                statusMessage = "Resuming Google Play immediate update…"
+                            )
+                        }
+                        launchPlayImmediateFlow(info)
                     }
-                    launchPlayImmediateFlow(info)
                 }
-            }
+                .addOnFailureListener {
+                    // Ignore silently on sideloaded/debug builds without Play Store
+                }
+        }
     }
 
     fun launchDeferredUpdateNow() {
@@ -281,9 +310,10 @@ class OrionInAppUpdateCoordinator(
     }
 
     private fun launchPlayImmediateFlow(info: AppUpdateInfo) {
+        val manager = appUpdateManager ?: return
         runCatching {
             val options = AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build()
-            appUpdateManager.startUpdateFlowForResult(info, updateResultLauncher, options)
+            manager.startUpdateFlowForResult(info, updateResultLauncher, options)
         }.onFailure { err ->
             OrionInAppUpdateBus.publish {
                 it.copy(

@@ -92,6 +92,15 @@ interface OrionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAuditLog(log: AuditLogEntity): Long
 
+    @Query("DELETE FROM audit_logs")
+    suspend fun clearAllAuditLogs()
+
+    @Query("DELETE FROM agent_tasks")
+    suspend fun clearAllAgentTasks()
+
+    @Query("DELETE FROM agent_steps")
+    suspend fun clearAllAgentSteps()
+
     // Memory Facts
     @Query("SELECT * FROM memory_facts ORDER BY isPinned DESC, createdAt DESC")
     fun observeMemoryFacts(): Flow<List<MemoryFactEntity>>
@@ -166,12 +175,24 @@ abstract class OrionDatabase : RoomDatabase() {
                         .build()
                     INSTANCE = instance
                     CoroutineScope(Dispatchers.IO).launch {
-                        seedInitialDataIfNeeded(instance.orionDao())
+                        runCatching { seedInitialDataIfNeeded(instance.orionDao()) }
                     }
                     instance
                 }
             }
         }
+
+        /**
+         * Returns the encrypted [OrionDatabase] when SQLCipher and Android Keystore are
+         * available, or null when unavailable (never downgrades to plaintext disk storage).
+         */
+        fun getInstanceOrNull(context: Context): OrionDatabase? =
+            try {
+                getInstance(context)
+            } catch (t: Throwable) {
+                android.util.Log.w("OrionDatabase", "Encrypted database unavailable: ${t.javaClass.simpleName}: ${t.message}")
+                null
+            }
 
         private suspend fun seedInitialDataIfNeeded(dao: OrionDao) {
             // Enforce AI-Provider-Only Chat History Policy: purge any local DB chat rows on startup

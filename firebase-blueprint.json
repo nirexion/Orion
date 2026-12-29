@@ -1,0 +1,115 @@
+{
+  "entities": {
+    "OrionUserProfile": {
+      "title": "OrionUserProfile",
+      "description": "Per-user Orion bridge configuration and global kill switch state (no chat transcripts stored).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "email": { "type": "string", "description": "Verified account email (PII, owner-only)." },
+        "killSwitchActive": { "type": "boolean", "description": "Immediately halts device automation across linked devices." },
+        "defaultDeviceId": { "type": "string", "description": "Optional default registered Android device ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "killSwitchActive", "createdAt", "updatedAt"]
+    },
+    "OrionDeviceRecord": {
+      "title": "OrionDeviceRecord",
+      "description": "Registered Android device paired to the user's Orion MCP bridge.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owning Firebase Auth UID." },
+        "name": { "type": "string", "description": "User-facing device label." },
+        "platform": { "type": "string", "enum": ["android"], "description": "Device OS platform." },
+        "osVersion": { "type": "string", "description": "Android OS release version." },
+        "appVersion": { "type": "string", "description": "Orion APK versionName." },
+        "publicKeyPem": { "type": "string", "description": "Optional Android Keystore ECDSA P-256 public key for device handshake proof." },
+        "status": { "type": "string", "enum": ["online", "offline", "paused"], "description": "Current bridge connectivity state." },
+        "capabilities": { "type": "array", "description": "Bounded list (<=32) of enabled MCP tool names." },
+        "policyVersion": { "type": "integer", "description": "Monotonic local policy revision." },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "name", "platform", "osVersion", "appVersion", "status", "capabilities", "policyVersion", "lastSeenAt", "createdAt", "updatedAt"]
+    },
+    "OrionOAuthGrant": {
+      "title": "OrionOAuthGrant",
+      "description": "Authorized official AI assistant connector (ChatGPT, Claude, Gemini). Server creates; owner may read or revoke.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "clientId": { "type": "string" },
+        "clientName": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "scopes": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "lastUsedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "revokedAt": { "type": "string", "format": "date-time", "description": "Set when user revokes connector." }
+      },
+      "required": ["userId", "clientId", "clientName", "deviceId", "scopes", "status", "createdAt", "lastUsedAt"]
+    },
+    "OrionPendingAction": {
+      "title": "OrionPendingAction",
+      "description": "Sensitive T2 action awaiting explicit one-tap human approval on device.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "commandId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "clientName": { "type": "string" },
+        "tool": { "type": "string" },
+        "tier": { "type": "string", "enum": ["T2"] },
+        "summary": { "type": "string" },
+        "argsHash": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "denied", "expired", "executed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "decidedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "commandId", "deviceId", "clientName", "tool", "tier", "summary", "argsHash", "status", "createdAt", "expiresAt"]
+    },
+    "OrionAuditEvent": {
+      "title": "OrionAuditEvent",
+      "description": "Append-only metadata-only execution audit record (no screen text, prompts, or chat history).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "clientName": { "type": "string" },
+        "tool": { "type": "string" },
+        "tier": { "type": "string", "enum": ["T0", "T1", "T2"] },
+        "decision": { "type": "string", "enum": ["auto_run", "awaiting_approval", "approved_executed", "denied", "blocked_policy", "failed"] },
+        "ok": { "type": "boolean" },
+        "errorCode": { "type": "string" },
+        "durationMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "deviceId", "clientName", "tool", "tier", "decision", "ok", "durationMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/OrionUserProfile" },
+      "description": "Owner-only Orion user profile and global kill switch state."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/OrionDeviceRecord" },
+      "description": "Registered Android devices belonging to the signed-in user."
+    },
+    "/users/{userId}/oauthGrants/{grantId}": {
+      "schema": { "$ref": "#/entities/OrionOAuthGrant" },
+      "description": "AI assistant OAuth 2.1 grants. Server-created; owner can read and revoke."
+    },
+    "/users/{userId}/pendingActions/{actionId}": {
+      "schema": { "$ref": "#/entities/OrionPendingAction" },
+      "description": "T2 actions pending one-tap human decision on device."
+    },
+    "/users/{userId}/auditLog/{eventId}": {
+      "schema": { "$ref": "#/entities/OrionAuditEvent" },
+      "description": "Append-only metadata-only audit trail."
+    }
+  }
+}

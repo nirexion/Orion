@@ -256,10 +256,17 @@ class OrionVisionService : Service() {
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, resultData)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure { err ->
+                OrionVisionStateHolder.setLiveCaptureStatus(
+                    active = false,
+                    notice = "Could not start screen capture: ${err.localizedMessage ?: err.javaClass.simpleName}"
+                )
             }
         }
 
@@ -267,7 +274,7 @@ class OrionVisionService : Service() {
             val intent = Intent(context, OrionVisionService::class.java).apply {
                 action = ACTION_STOP_CAPTURE
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 }

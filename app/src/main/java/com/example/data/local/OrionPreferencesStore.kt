@@ -2,10 +2,12 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -16,10 +18,13 @@ import com.example.orion.bridge.ConversationOwnershipMode
 import com.example.orion.bridge.ObservationCaptureMode
 import com.example.orion.bridge.ScreenshotRetentionPolicy
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 private val Context.orionDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "orion_operating_preferences"
+    name = "orion_operating_preferences",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 /**
@@ -60,7 +65,7 @@ data class OrionUserPreferences(
     val preserveOriginalWeightsLock: Boolean = true,
     // Embedded Android MCP Server Configuration (Zero AI API Key Required)
     val mcpServerPort: Int = 8765,
-    val mcpAddressName: String = "orion.open",
+    val mcpAddressName: String = "",
     val mcpPublicTunnelUrl: String = "",
     val mcpPublicBridgeEnabled: Boolean = false,
     val mcpRequireApprovalForSensitive: Boolean = true,
@@ -185,7 +190,11 @@ class OrionPreferencesStore(private val context: Context) {
         return this[legacyKey]
     }
 
-    val preferencesFlow: Flow<OrionUserPreferences> = context.orionDataStore.data.map { prefs ->
+    val preferencesFlow: Flow<OrionUserPreferences> = context.orionDataStore.data
+        .catch { err ->
+            if (err is IOException) emit(emptyPreferences()) else throw err
+        }
+        .map { prefs ->
         OrionUserPreferences(
             selectedModelId = prefs.getEncryptedString(Keys.SELECTED_MODEL_ID)
                 ?: BridgeProviderType.OPENAI.defaultModel,
@@ -220,7 +229,7 @@ class OrionPreferencesStore(private val context: Context) {
             maxRetryLimit = (prefs.getEncryptedInt(Keys.MAX_RETRY_LIMIT) ?: 3).coerceIn(1, 6),
             preserveOriginalWeightsLock = prefs.getEncryptedBoolean(Keys.PRESERVE_WEIGHTS_LOCK) ?: true,
             mcpServerPort = (prefs.getEncryptedInt(Keys.MCP_SERVER_PORT) ?: 8765).coerceIn(1024, 65535),
-            mcpAddressName = prefs.getEncryptedString(Keys.MCP_ADDRESS_NAME) ?: "orion.open",
+            mcpAddressName = prefs.getEncryptedString(Keys.MCP_ADDRESS_NAME) ?: "",
             mcpPublicTunnelUrl = prefs.getEncryptedString(Keys.MCP_PUBLIC_TUNNEL_URL) ?: "",
             mcpPublicBridgeEnabled = prefs.getEncryptedBoolean(Keys.MCP_PUBLIC_BRIDGE_ENABLED) ?: false,
             mcpRequireApprovalForSensitive = prefs.getEncryptedBoolean(Keys.MCP_REQUIRE_APPROVAL_SENSITIVE) ?: true,

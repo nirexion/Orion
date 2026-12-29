@@ -1,0 +1,80 @@
+name: Deploy Orion MCP Backend (Google Cloud Run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target deployment environment (dev or prod)"
+        required: true
+        type: choice
+        options:
+          - dev
+          - prod
+        default: dev
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy-cloud-run:
+    name: Build & Deploy Backend to Cloud Run (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Check Cloud Run Configuration
+        id: check_config
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$GCP_PROJECT_ID" ] || [ -z "$GCP_WORKLOAD_IDENTITY_PROVIDER" ] || [ -z "$GCP_SERVICE_ACCOUNT" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "## Cloud Run Deployment Skipped (Awaiting GCP Configuration)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Configure \`GCP_PROJECT_ID\` (variable), \`GCP_WORKLOAD_IDENTITY_PROVIDER\` (secret), and \`GCP_DEPLOY_SERVICE_ACCOUNT\` (secret) for the \`${{ inputs.environment }}\` GitHub environment, then re-run." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        if: steps.check_config.outputs.configured == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud SDK
+        if: steps.check_config.outputs.configured == 'true'
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        if: steps.check_config.outputs.configured == 'true'
+        env:
+          REGION: ${{ vars.GCP_REGION || 'asia-southeast1' }}
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - name: Build, Push & Deploy Container to Cloud Run
+        if: steps.check_config.outputs.configured == 'true'
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION || 'asia-southeast1' }}
+          ARTIFACT_REPO: ${{ vars.GCP_ARTIFACT_REPO || 'orion' }}
+          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL || '' }}
+          ALLOWED_CORS_ORIGINS: ${{ vars.ALLOWED_CORS_ORIGINS || '' }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID || '' }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          chmod +x infra/cloud-run/deploy.sh
+          ./infra/cloud-run/deploy.sh "$ENVIRONMENT"
+
+      - name: Write Rollback Instructions to Summary
+        if: steps.check_config.outputs.configured == 'true'
+        run: |
+          echo "### Rollback Command" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`./infra/cloud-run/rollback.sh ${{ inputs.environment }} <REVISION_NAME>\`" >> "$GITHUB_STEP_SUMMARY"

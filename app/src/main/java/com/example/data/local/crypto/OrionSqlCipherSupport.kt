@@ -57,9 +57,15 @@ object OrionSqlCipherSupport {
             if (decrypted != null && decrypted.size == PASSPHRASE_BYTE_LENGTH) {
                 return decrypted
             }
-            throw IllegalStateException(
-                "Unable to unwrap SQLCipher database passphrase from Android Keystore."
+            // Android Keystore key was invalidated/reset; rotate to a fresh encrypted DB
+            // (local DB stores zero login credentials or chat transcripts).
+            Log.w(TAG, "Stored SQLCipher passphrase could not be unwrapped; rotating encrypted database.")
+            prefs.edit().remove(DB_PASSPHRASE_KEY).commit()
+            val dbFile = context.applicationContext.getDatabasePath(
+                com.example.data.local.OrionDatabase.DATABASE_NAME
             )
+            deleteSidecarFiles(dbFile)
+            if (dbFile.exists()) dbFile.delete()
         }
 
         val freshPassphrase = OrionKeystoreCrypto.generateRandomBytes(PASSPHRASE_BYTE_LENGTH)

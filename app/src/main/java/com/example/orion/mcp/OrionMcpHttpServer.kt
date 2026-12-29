@@ -102,6 +102,7 @@ class OrionMcpHttpServer(
         val clientName: String,
         val protocolVersion: String,
         val authMode: String,
+        val authFingerprint: String,
         val createdAtMs: Long,
         @Volatile var lastSeenAtMs: Long,
         @Volatile var requestCount: Int = 1
@@ -110,7 +111,8 @@ class OrionMcpHttpServer(
     private data class AuthOutcome(
         val authorized: Boolean,
         val authMode: String, // "OAuth 2.1" or "Bearer" or "Rejected"
-        val clientNameHint: String? = null
+        val clientNameHint: String? = null,
+        val authFingerprint: String = ""
     )
 
     private var serverSocket: ServerSocket? = null
@@ -161,6 +163,11 @@ class OrionMcpHttpServer(
             sseStreams.values.forEach { runCatching { it.close() } }
             sseStreams.clear()
             sessions.clear()
+        }
+        OrionMcpStateBus.onRevokeSessionRequested = { sessionId ->
+            sessions.remove(sessionId)
+            sseStreams.remove(sessionId)?.let { runCatching { it.close() } }
+            syncSessionsToBus()
         }
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -225,8 +232,27 @@ class OrionMcpHttpServer(
         }
     }
 
-    private fun checkRateLimit(clientKey: String, nowMs: Long = System.currentTimeMillis()): Int {
-        val limit = maxRequestsPerMinute.coerceAtLeast(1)
+    private fun checkRateLimit(
+        clientKey: String,
+        limitOverride: Int = maxRequestsPerMinute,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
+        val limit = limitOverride.coerceAtLeast(1)
+        if (rateWindowMap.size > MAX_RATE_KEYS) {
+            val cutoff = nowMs - 60_000L
+            rateWindowMap.entries.removeIf { entry ->
+                synchronized(entry.value) {
+                    while (entry.value.isNotEmpty() && entry.value.first() < cutoff) {
+                        entry.value.removeFirst()
+                    }
+                    entry.value.isEmpty()
+                }
+            }
+            while (rateWindowMap.size > MAX_RATE_KEYS) {
+                val firstKey = rateWindowMap.keys.firstOrNull() ?: break
+                rateWindowMap.remove(firstKey)
+            }
+        }
         val queue = rateWindowMap.computeIfAbsent(clientKey) { ArrayDeque() }
         synchronized(queue) {
             val cutoff = nowMs - 60_000L
@@ -247,10 +273,10 @@ class OrionMcpHttpServer(
         val forwardedProto = headers["x-forwarded-proto"]?.substringBefore(',')?.trim()?.lowercase()
         val proto = if (forwardedProto == "https" || forwardedProto == "http") forwardedProto else "http"
         val forwardedHost = headers["x-forwarded-host"]?.substringBefore(',')?.trim()
-        val host = forwardedHost?.ifBlank { null }
+        val rawHost = forwardedHost?.ifBlank { null }
             ?: headers["host"]?.trim()?.ifBlank { null }
-            ?: "127.0.0.1:$boundPort"
-        return "$proto://$host"
+        val safeHost = rawHost?.takeIf { SAFE_HOST_REGEX.matches(it) } ?: "127.0.0.1:$boundPort"
+        return "$proto://$safeHost"
     }
 
     private fun authenticateRequest(
@@ -265,6 +291,7 @@ class OrionMcpHttpServer(
         if (supplied.isEmpty()) {
             return AuthOutcome(authorized = false, authMode = "Rejected")
         }
+        val fingerprint = tokenFingerprint(supplied)
 
         // 1. Check OAuth 2.1 issued access token (audience-bound)
         val oauthSession = oauthEngine.verifyAccessToken(supplied, canonicalResource)
@@ -272,7 +299,8 @@ class OrionMcpHttpServer(
             return AuthOutcome(
                 authorized = true,
                 authMode = "OAuth 2.1",
-                clientNameHint = oauthSession.clientName
+                clientNameHint = oauthSession.clientName,
+                authFingerprint = fingerprint
             )
         }
 
@@ -281,7 +309,8 @@ class OrionMcpHttpServer(
         if (isAuthorized(header, expectedToken)) {
             return AuthOutcome(
                 authorized = true,
-                authMode = "Bearer"
+                authMode = "Bearer",
+                authFingerprint = fingerprint
             )
         }
 
@@ -376,8 +405,22 @@ class OrionMcpHttpServer(
             val runtime = OrionMcpStateBus.state.value
             val activeName = runtime.sanitizedAddressName
             val toolCount = OrionMcpProtocolEngine.buildToolDefinitions().size
-            val healthJson =
-                """{"status":"ok","server":"${OrionMcpProtocolEngine.SERVER_NAME}","addressName":"$activeName","version":"${OrionMcpProtocolEngine.SERVER_VERSION}","protocolVersion":"${OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION}","website":"$serverOrigin/","mcpEndpoint":"$serverOrigin/mcp","auth":["oauth2.1","bearer"],"toolCount":$toolCount,"autonomyLevel":${runtime.autonomyLevel},"activeSessions":${sessions.size},"oauthTokens":${oauthEngine.activeAccessTokenCount()}}"""
+            val healthJson = healthJsonAdapter.toJson(
+                linkedMapOf(
+                    "status" to "ok",
+                    "server" to OrionMcpProtocolEngine.SERVER_NAME,
+                    "addressName" to activeName,
+                    "version" to OrionMcpProtocolEngine.SERVER_VERSION,
+                    "protocolVersion" to OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION,
+                    "website" to "$serverOrigin/",
+                    "mcpEndpoint" to "$serverOrigin/mcp",
+                    "auth" to listOf("oauth2.1", "bearer"),
+                    "toolCount" to toolCount,
+                    "autonomyLevel" to runtime.autonomyLevel,
+                    "activeSessions" to sessions.size,
+                    "oauthTokens" to oauthEngine.activeAccessTokenCount()
+                )
+            )
             logWire("GET", "/health", uaClient, "Public", 200, startedAtMs, "Health probe OK")
             return OutboundHttpResponse(
                 statusCode = 200,
@@ -414,6 +457,21 @@ class OrionMcpHttpServer(
                 body = metadata,
                 allowedOrigin = allowedOrigin
             )
+        }
+
+        if (routePath.startsWith("/oauth/")) {
+            val authRetry = checkRateLimit("oauth:$remoteAddress", limitOverride = AUTH_RATE_LIMIT_PER_MIN)
+            if (authRetry > 0) {
+                logWire(req.method, routePath, uaClient, "RateLimit", 429, startedAtMs, "OAuth rate limit exceeded")
+                return OutboundHttpResponse(
+                    statusCode = 429,
+                    statusText = "Too Many Requests",
+                    contentType = "application/json; charset=utf-8",
+                    body = """{"error":"rate_limited","error_description":"Too many OAuth requests. Retry later."}""",
+                    extraHeaders = mapOf("Retry-After" to authRetry.toString()),
+                    allowedOrigin = allowedOrigin
+                )
+            }
         }
 
         if (req.method == "POST" && routePath == "/oauth/register") {
@@ -468,7 +526,7 @@ class OrionMcpHttpServer(
             )
         }
 
-        val rateKey = normalizedHeaders["mcp-session-id"]?.trim().orEmpty().ifBlank { remoteAddress }
+        val rateKey = "api:$remoteAddress"
         val retryAfterSec = checkRateLimit(rateKey)
         if (retryAfterSec > 0) {
             logWire(req.method, routePath, authOutcome.clientNameHint ?: uaClient, authOutcome.authMode, 429, startedAtMs, "Rate limit exceeded")
@@ -487,9 +545,19 @@ class OrionMcpHttpServer(
         return when {
             routePath == "/mcp" && req.method == "POST" -> {
                 val incomingSessionId = normalizedHeaders["mcp-session-id"]?.trim().orEmpty()
+                val existingSession = if (incomingSessionId.isNotEmpty()) sessions[incomingSessionId] else null
+                if (existingSession != null && existingSession.authFingerprint != authOutcome.authFingerprint) {
+                    logWire("POST", "/mcp", authOutcome.clientNameHint ?: uaClient, authOutcome.authMode, 403, startedAtMs, "Session ownership mismatch")
+                    return OutboundHttpResponse(
+                        statusCode = 403,
+                        statusText = "Forbidden",
+                        contentType = "application/json; charset=utf-8",
+                        body = """{"jsonrpc":"2.0","error":{"code":-32003,"message":"Forbidden: session belongs to a different credential."}}""",
+                        allowedOrigin = allowedOrigin
+                    )
+                }
                 val sessionId = incomingSessionId.ifEmpty { UUID.randomUUID().toString() }
                 val now = System.currentTimeMillis()
-                val existingSession = sessions[sessionId]
                 val existingClient = existingSession?.clientName
                     ?: authOutcome.clientNameHint
                     ?: uaClient
@@ -515,6 +583,7 @@ class OrionMcpHttpServer(
                         clientName = resolvedClient,
                         protocolVersion = resolvedVersion,
                         authMode = authOutcome.authMode,
+                        authFingerprint = authOutcome.authFingerprint,
                         createdAtMs = now,
                         lastSeenAtMs = now
                     )
@@ -576,6 +645,17 @@ class OrionMcpHttpServer(
             routePath == "/mcp" && req.method == "DELETE" -> {
                 val sid = normalizedHeaders["mcp-session-id"]?.trim().orEmpty()
                 if (sid.isNotEmpty()) {
+                    val existing = sessions[sid]
+                    if (existing != null && existing.authFingerprint != authOutcome.authFingerprint) {
+                        logWire("DELETE", "/mcp", authOutcome.clientNameHint ?: uaClient, authOutcome.authMode, 403, startedAtMs, "Session delete denied")
+                        return OutboundHttpResponse(
+                            statusCode = 403,
+                            statusText = "Forbidden",
+                            contentType = "application/json; charset=utf-8",
+                            body = """{"error":"Forbidden: session belongs to a different credential."}""",
+                            allowedOrigin = allowedOrigin
+                        )
+                    }
                     sessions.remove(sid)
                     sseStreams.remove(sid)?.let { runCatching { it.close() } }
                     syncSessionsToBus()
@@ -593,7 +673,17 @@ class OrionMcpHttpServer(
             routePath == "/messages" && req.method == "POST" -> {
                 val sessionId = req.queryParams["sessionId"].orEmpty()
                 val now = System.currentTimeMillis()
-                val existing = sessions[sessionId]
+                val existing = if (sessionId.isNotEmpty()) sessions[sessionId] else null
+                if (existing != null && existing.authFingerprint != authOutcome.authFingerprint) {
+                    logWire("POST", "/messages", authOutcome.clientNameHint ?: uaClient, authOutcome.authMode, 403, startedAtMs, "Session ownership mismatch")
+                    return OutboundHttpResponse(
+                        statusCode = 403,
+                        statusText = "Forbidden",
+                        contentType = "application/json; charset=utf-8",
+                        body = """{"error":"Forbidden: session belongs to a different credential."}""",
+                        allowedOrigin = allowedOrigin
+                    )
+                }
                 val clientLabel = existing?.clientName ?: authOutcome.clientNameHint ?: uaClient
                 val rpc = protocolEngine.handleJsonRpc(req.body, clientLabel)
                 if (sessionId.isNotEmpty()) {
@@ -602,6 +692,7 @@ class OrionMcpHttpServer(
                         clientName = clientLabel,
                         protocolVersion = rpc.negotiatedProtocolVersion ?: "2024-11-05",
                         authMode = authOutcome.authMode,
+                        authFingerprint = authOutcome.authFingerprint,
                         createdAtMs = now,
                         lastSeenAtMs = now
                     )).copy(
@@ -727,8 +818,7 @@ class OrionMcpHttpServer(
                 return
             }
 
-            val rateKey = parsed.headers["mcp-session-id"]?.trim().orEmpty()
-                .ifBlank { socket.inetAddress?.hostAddress ?: "local" }
+            val rateKey = "api:${socket.inetAddress?.hostAddress ?: "local"}"
             val retryAfterSec = checkRateLimit(rateKey)
             if (retryAfterSec > 0) {
                 writeHttpResponse(
@@ -749,19 +839,32 @@ class OrionMcpHttpServer(
             when {
                 // Streamable HTTP GET /mcp SSE Notification Stream
                 routePath == "/mcp" && parsed.method == "GET" -> {
+                    val requestedSid = parsed.headers["mcp-session-id"]?.trim().orEmpty()
+                    val existing = if (requestedSid.isNotEmpty()) sessions[requestedSid] else null
+                    if (existing != null && existing.authFingerprint != authOutcome.authFingerprint) {
+                        writeHttpResponse(
+                            output = output,
+                            statusCode = 403,
+                            statusText = "Forbidden",
+                            contentType = "application/json; charset=utf-8",
+                            body = """{"error":"Forbidden: session belongs to a different credential."}""",
+                            allowedOrigin = allowedOrigin
+                        )
+                        return
+                    }
                     keepOpenForSse = true
                     socket.soTimeout = 0
-                    val sessionId = parsed.headers["mcp-session-id"]?.trim().orEmpty()
-                        .ifEmpty { UUID.randomUUID().toString() }
+                    val sessionId = requestedSid.ifEmpty { UUID.randomUUID().toString() }
                     val now = System.currentTimeMillis()
-                    val clientLabel = sessions[sessionId]?.clientName ?: authOutcome.clientNameHint ?: uaClient
-                    val protoVer = sessions[sessionId]?.protocolVersion ?: OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION
+                    val clientLabel = existing?.clientName ?: authOutcome.clientNameHint ?: uaClient
+                    val protoVer = existing?.protocolVersion ?: OrionMcpProtocolEngine.LATEST_PROTOCOL_VERSION
                     sessions[sessionId] = McpSessionInfo(
                         sessionId = sessionId,
                         clientName = clientLabel,
                         protocolVersion = protoVer,
                         authMode = authOutcome.authMode,
-                        createdAtMs = now,
+                        authFingerprint = authOutcome.authFingerprint,
+                        createdAtMs = existing?.createdAtMs ?: now,
                         lastSeenAtMs = now
                     )
                     sseStreams[sessionId] = output
@@ -811,6 +914,7 @@ class OrionMcpHttpServer(
                         clientName = clientLabel,
                         protocolVersion = "2024-11-05",
                         authMode = authOutcome.authMode,
+                        authFingerprint = authOutcome.authFingerprint,
                         createdAtMs = now,
                         lastSeenAtMs = now
                     )
@@ -933,6 +1037,7 @@ class OrionMcpHttpServer(
         }
 
         val rawContentLength = headers["content-length"]?.toIntOrNull() ?: 0
+        if (rawContentLength < 0) return null
         if (rawContentLength > MAX_BODY_BYTES) {
             return ParsedHttpRequest(method, path, queryParams, headers, "", bodyTooLarge = true)
         }
@@ -1025,6 +1130,15 @@ class OrionMcpHttpServer(
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${bodyBytes.size}\r\n")
             append("Connection: close\r\n")
+            if (!extraHeaders.keys.any { it.equals("X-Content-Type-Options", ignoreCase = true) }) {
+                append("X-Content-Type-Options: nosniff\r\n")
+            }
+            if (!extraHeaders.keys.any { it.equals("X-Frame-Options", ignoreCase = true) }) {
+                append("X-Frame-Options: DENY\r\n")
+            }
+            if (!extraHeaders.keys.any { it.equals("Referrer-Policy", ignoreCase = true) }) {
+                append("Referrer-Policy: no-referrer\r\n")
+            }
             if (allowedOrigin != null) {
                 append("Access-Control-Allow-Origin: $allowedOrigin\r\n")
                 append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n")
@@ -1045,8 +1159,21 @@ class OrionMcpHttpServer(
     companion object {
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 256 * 1024
+        private const val MAX_RATE_KEYS = 2_000
+        private const val AUTH_RATE_LIMIT_PER_MIN = 20
         const val DEFAULT_MAX_REQUESTS_PER_MINUTE = 60
         private const val SESSION_IDLE_TTL_MS = 30 * 60_000L
+        private val SAFE_HOST_REGEX = Regex("^[a-zA-Z0-9._-]+(:[0-9]{1,5})?$")
+        private val healthJsonAdapter = Moshi.Builder().build()
+            .adapter<Map<String, Any?>>(
+                Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+            )
+
+        private fun tokenFingerprint(rawToken: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(rawToken.toByteArray(StandardCharsets.UTF_8))
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest).take(22)
+        }
 
         private val ALLOWED_CORS_ORIGINS = setOf(
             "https://chatgpt.com",
@@ -1062,7 +1189,14 @@ class OrionMcpHttpServer(
         fun resolveAllowedOrigin(origin: String?, serverOrigin: String? = null): String? {
             val clean = origin?.trim()?.trimEnd('/') ?: return null
             if (clean in ALLOWED_CORS_ORIGINS) return clean
-            if (clean.startsWith("http://localhost:") || clean.startsWith("http://127.0.0.1:")) return clean
+            val parsed = runCatching { java.net.URI(clean) }.getOrNull()
+            if (parsed != null && parsed.userInfo == null) {
+                val scheme = parsed.scheme?.lowercase()
+                val host = parsed.host?.lowercase()
+                if (scheme == "http" && (host == "localhost" || host == "127.0.0.1") && parsed.path.isNullOrEmpty()) {
+                    return clean
+                }
+            }
             val cleanServer = serverOrigin?.trim()?.trimEnd('/')
             if (!cleanServer.isNullOrBlank() && clean.equals(cleanServer, ignoreCase = true)) {
                 return clean

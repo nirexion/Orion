@@ -60,11 +60,22 @@ class OrionMcpServerService : Service() {
 
         ensureNotificationChannel()
         val initialNotif = buildNotification("Starting ORION MCP Server…")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, initialNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, initialNotif)
-        }
+        val startedForeground = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, initialNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, initialNotif)
+            }
+        }.onFailure { err ->
+            OrionMcpStateBus.update {
+                it.copy(
+                    isRunning = false,
+                    lastStatusMessage = "Android blocked foreground MCP service: ${err.localizedMessage ?: err.javaClass.simpleName}"
+                )
+            }
+            stopSelf()
+        }.isSuccess
+        if (!startedForeground) return START_NOT_STICKY
 
         startOrRefreshServer()
         return START_STICKY
@@ -95,7 +106,10 @@ class OrionMcpServerService : Service() {
                             autonomyLevel = latest.autonomyLevel
                         )
                     }
-                    syncPublicRelayBridge(latest.mcpPublicBridgeEnabled, latest.mcpPublicTunnelUrl)
+                    syncPublicRelayBridge(
+                        enabled = latest.mcpPublicBridgeEnabled || latest.mcpPublicTunnelUrl.isNotBlank(),
+                        rawGatewayUrl = latest.mcpPublicTunnelUrl
+                    )
                 }
             }
 
@@ -112,13 +126,24 @@ class OrionMcpServerService : Service() {
                         autonomyLevel = autonomyLevelValue
                     )
                 }
-                updateNotification("MCP Live on :$port • L$autonomyLevelValue • ${OrionMcpStateBus.state.value.scopeDisplayLabel}")
+                val statusNote = when {
+                    OrionMcpStateBus.state.value.publicBridgeStatus == PublicBridgeStatus.LIVE_PUBLIC ->
+                        "Public MCP Live • ${OrionMcpStateBus.state.value.displayHostLabel}"
+                    OrionMcpStateBus.state.value.hasPublicGateway ->
+                        "Linking Public MCP • ${OrionMcpStateBus.state.value.displayHostLabel}"
+                    else -> "Public MCP ready • Set your HTTPS gateway URL"
+                }
+                syncPublicRelayBridge(
+                    enabled = prefs.mcpPublicBridgeEnabled || prefs.mcpPublicTunnelUrl.isNotBlank(),
+                    rawGatewayUrl = prefs.mcpPublicTunnelUrl
+                )
+                updateNotification(statusNote)
                 return@launch
             }
 
             val vault = OrionSecureCredentialVault(applicationContext)
-            ensurePairingToken(vault)
-            val dao = OrionDatabase.getInstance(applicationContext).orionDao()
+            runCatching { ensurePairingToken(vault) }
+            val dao = OrionDatabase.getInstanceOrNull(applicationContext)?.orionDao()
             val executor = AndroidMcpToolExecutor(
                 context = applicationContext,
                 dao = dao,
@@ -152,9 +177,11 @@ class OrionMcpServerService : Service() {
                             )
                         }
                         if (status == PublicBridgeStatus.LIVE_PUBLIC && publicBase.isNotBlank()) {
-                            updateNotification("Public HTTPS Live • ${McpServerRuntimeState.extractDisplayHost(publicBase)}")
+                            updateNotification("Public MCP Live • ${McpServerRuntimeState.extractDisplayHost(publicBase)}")
+                        } else if (status == PublicBridgeStatus.CONNECTING) {
+                            updateNotification("Connecting Public MCP…")
                         } else if (httpServer?.isRunning() == true) {
-                            updateNotification("MCP Live on :$boundPort • ${OrionMcpStateBus.state.value.scopeDisplayLabel}")
+                            updateNotification("Public MCP Bridge • ${if (OrionMcpStateBus.state.value.hasPublicGateway) "Reconnecting" else "Set HTTPS URL"}")
                         }
                     }
                 )
@@ -176,11 +203,24 @@ class OrionMcpServerService : Service() {
                         scopeMode = prefs.mcpScopeMode,
                         targetAppPackage = prefs.mcpTargetAppPackage,
                         targetAppLabel = prefs.mcpTargetAppLabel,
-                        lastStatusMessage = "MCP Server live on http://$lanIp:$boundPort/mcp — ready for ChatGPT, Claude & Gemini."
+                        lastStatusMessage = if (prefs.mcpPublicTunnelUrl.isNotBlank()) {
+                            "Connecting outbound to public HTTPS MCP server…"
+                        } else {
+                            "Set your public HTTPS MCP server URL to connect ChatGPT, Claude & Gemini."
+                        }
                     )
                 }
-                syncPublicRelayBridge(prefs.mcpPublicBridgeEnabled, prefs.mcpPublicTunnelUrl)
-                updateNotification("MCP Live on :$boundPort • ${OrionMcpStateBus.state.value.scopeDisplayLabel}")
+                syncPublicRelayBridge(
+                    enabled = prefs.mcpPublicBridgeEnabled || prefs.mcpPublicTunnelUrl.isNotBlank(),
+                    rawGatewayUrl = prefs.mcpPublicTunnelUrl
+                )
+                updateNotification(
+                    if (prefs.mcpPublicTunnelUrl.isNotBlank()) {
+                        "Connecting Public MCP…"
+                    } else {
+                        "Public MCP ready • Set HTTPS URL"
+                    }
+                )
             }.onFailure { err ->
                 OrionMcpStateBus.update {
                     it.copy(
@@ -199,7 +239,7 @@ class OrionMcpServerService : Service() {
         if (!enabled || runtime.emergencyStopped || rawGatewayUrl.isBlank()) {
             if (lastConnectedPublicGatewayBase.isNotEmpty() || bridge.isConnected()) {
                 lastConnectedPublicGatewayBase = ""
-                bridge.disconnect("Public bridge offline — local MCP server still available.")
+                bridge.disconnect("Public HTTPS MCP bridge disconnected.")
             }
             return
         }
@@ -284,8 +324,10 @@ class OrionMcpServerService : Service() {
     }
 
     private fun updateNotification(contentText: String) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification(contentText))
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.notify(NOTIFICATION_ID, buildNotification(contentText))
+        }
     }
 
     private fun buildNotification(contentText: String): Notification {
@@ -351,10 +393,19 @@ class OrionMcpServerService : Service() {
             val intent = Intent(context, OrionMcpServerService::class.java).apply {
                 action = ACTION_START_MCP
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure { err ->
+                OrionMcpStateBus.update {
+                    it.copy(
+                        isRunning = false,
+                        lastStatusMessage = "Could not start MCP service: ${err.localizedMessage ?: err.javaClass.simpleName}"
+                    )
+                }
             }
         }
 

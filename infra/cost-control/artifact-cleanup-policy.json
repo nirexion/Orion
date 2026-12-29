@@ -1,0 +1,26 @@
+[
+  {
+    "name": "keep-recent-tagged-images",
+    "action": { "type": "Keep" },
+    "condition": {
+      "tagState": "tagged",
+      "newerThan": "2592000s"
+    }
+  },
+  {
+    "name": "delete-old-untagged-images",
+    "action": { "type": "Delete" },
+    "condition": {
+      "tagState": "untagged",
+      "olderThan": "604800s"
+    }
+  },
+  {
+    "name": "delete-stale-tagged-images",
+    "action": { "type": "Delete" },
+    "condition": {
+      "tagState": "tagged",
+      "olderThan": "7776000s"
+    }
+  }
+]

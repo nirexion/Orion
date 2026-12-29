@@ -111,11 +111,8 @@ dependencies {
   implementation(libs.converter.moshi)
   implementation(libs.mlkit.text.recognition)
   // implementation(libs.firebase.ai)
-  // Uncomment to use Firestore:
+  // Firebase Auth, Firestore & Credential Manager removed (no login / no cloud userdata storage)
   // implementation(libs.firebase.firestore)
-
-  // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
-  // Sign-In via Credential Manager:
   // implementation(libs.firebase.auth)
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)

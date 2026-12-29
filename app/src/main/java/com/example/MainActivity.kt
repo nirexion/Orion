@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val agentViewModel: OrionAgentViewModel = viewModel()
             val prefs by agentViewModel.userPreferences.collectAsStateWithLifecycle()
+
             OrionTheme(themeMode = prefs.themeMode) {
                 OrionAgentAppRoot(viewModel = agentViewModel)
             }

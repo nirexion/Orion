@@ -11,7 +11,9 @@ import com.example.data.local.AgentStepEntity
 import com.example.data.local.AgentTaskEntity
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.MemoryFactEntity
+import com.example.data.local.OrionDao
 import com.example.data.local.OrionDatabase
+import com.example.data.local.OrionNoOpDao
 import com.example.data.local.OrionPreferencesStore
 import com.example.data.local.OrionUserPreferences
 import com.example.orion.accessibility.AccessibilityRuntimeSnapshot
@@ -39,6 +41,7 @@ import com.example.orion.mcp.OrionMcpHttpServer
 import com.example.orion.mcp.OrionMcpServerService
 import com.example.orion.mcp.OrionMcpStateBus
 import com.example.orion.mcp.OrionPublicRelayBridge
+import com.example.orion.mcp.PublicBridgeStatus
 import com.example.orion.orchestrator.OrionTaskOrchestrator
 import com.example.orion.reasoning.AiProviderConfig
 import com.example.orion.spike.HttpSpikeAdapter
@@ -83,35 +86,35 @@ enum class AiConnectorTarget(
 ) {
     CHATGPT(
         displayName = "ChatGPT",
-        badge = "OAuth 2.1 + Bearer MCP",
+        badge = "Streamable HTTP · OAuth 2.1",
         androidPackage = "com.openai.chatgpt",
         webUrl = "https://chatgpt.com/",
         steps = listOf(
-            "Start ORION MCP Server so your ORION endpoints (/mcp, /.well-known/oauth-protected-resource, /oauth/authorize) are active.",
-            "In ChatGPT -> Settings -> Apps & Connectors -> Create Connector, enter your ORION MCP Server URL below.",
-            "Choose OAuth 2.1 (auto-discovered by ChatGPT; approve with your ORION pairing token) OR Bearer Token authentication."
+            "Configure custom MCP connectors in ChatGPT Web or Desktop (not local LAN directly from the mobile app).",
+            "Expose your ORION /mcp endpoint over public HTTPS so OpenAI cloud can reach it.",
+            "Authenticate with OAuth 2.1 PKCE (auto-discovered via /.well-known/oauth-protected-resource) or Bearer token."
         )
     ),
     CLAUDE(
         displayName = "Claude",
-        badge = "Remote MCP Integration",
+        badge = "Remote MCP · HTTPS",
         androidPackage = "com.anthropic.claude",
         webUrl = "https://claude.ai/",
         steps = listOf(
-            "Start ORION MCP Server on your Android device.",
-            "Open Claude -> Settings -> Connectors / Integrations -> Add Custom Remote MCP Server.",
-            "Enter your ORION MCP URL (/mcp) with OAuth 2.1 or Authorization: Bearer token to run Android actions."
+            "Register your public HTTPS ORION /mcp endpoint in claude.ai or Claude Desktop -> Settings -> Connectors.",
+            "For Claude Code CLI, run `claude mcp add --transport http orion <MCP_URL>`.",
+            "Anthropic cloud dispatches requests over HTTPS; sensitive T2 actions pause for approval on Android."
         )
     ),
     GEMINI(
         displayName = "Gemini",
-        badge = "Gemini MCP Connector",
+        badge = "Gemini CLI & Enterprise",
         androidPackage = "com.google.android.apps.bard",
         webUrl = "https://gemini.google.com/",
         steps = listOf(
-            "Start ORION MCP Server on your Android device (no Gemini API key needed).",
-            "Copy the ORION MCP JSON config below into Gemini CLI (~/.gemini/settings.json) or your Gemini MCP connector.",
-            "Ask Gemini to inspect your screen, search device context, or run verified mobile workflows."
+            "Note: The consumer Gemini mobile app does not support arbitrary custom MCP server endpoints.",
+            "For Gemini CLI, add the ORION Streamable HTTP `httpUrl` and Bearer header to ~/.gemini/settings.json.",
+            "For Gemini Enterprise, register a public HTTPS Streamable HTTP MCP data store (SSE is unsupported)."
         )
     )
 }
@@ -120,7 +123,8 @@ enum class AiConnectorTarget(
 class OrionAgentViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
-    private val dao = OrionDatabase.getInstance(appContext).orionDao()
+    private val database: OrionDatabase? = OrionDatabase.getInstanceOrNull(appContext)
+    private val dao: OrionDao = database?.orionDao() ?: OrionNoOpDao
     private val prefsStore = OrionPreferencesStore(appContext)
     val credentialVault = OrionSecureCredentialVault(appContext)
 
@@ -149,12 +153,10 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     private val _configuredProviders = MutableStateFlow(credentialVault.listConfiguredProviders())
     val configuredProviders: StateFlow<Set<String>> = _configuredProviders.asStateFlow()
 
-    private val _mcpPairingToken = MutableStateFlow(OrionMcpServerService.ensurePairingToken(credentialVault))
+    private val _mcpPairingToken = MutableStateFlow("")
     val mcpPairingToken: StateFlow<String> = _mcpPairingToken.asStateFlow()
 
-    private val _hasPublicBridgeSecret = MutableStateFlow(
-        OrionMcpServerService.getPublicBridgeSecret(credentialVault).isNotBlank()
-    )
+    private val _hasPublicBridgeSecret = MutableStateFlow(false)
     val hasPublicBridgeSecret: StateFlow<Boolean> = _hasPublicBridgeSecret.asStateFlow()
 
     private val _installedApps = MutableStateFlow<List<InstalledLaunchableApp>>(emptyList())
@@ -294,6 +296,11 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     init {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { prefsStore.migrateLegacyPlaintextEntries() }
+            runCatching {
+                _mcpPairingToken.value = OrionMcpServerService.ensurePairingToken(credentialVault)
+                _hasPublicBridgeSecret.value =
+                    OrionMcpServerService.getPublicBridgeSecret(credentialVault).isNotBlank()
+            }
         }
         refreshInstalledAppsList()
         OrionWorkflowRuntimeBus.attachController(workflowController)
@@ -366,8 +373,10 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                     mcp.emergencyStopped -> "STOPPED • Emergency Halt Active"
                     mcp.isPaused -> "PAUSED • Incoming AI calls held"
                     mcp.activeToolName != null -> "RUNNING • ${mcp.activeToolName}"
-                    mcp.isRunning -> "MCP LIVE :${mcp.port} • ${mcp.totalToolCalls} calls"
-                    else -> "MCP Standby • Start server to connect"
+                    mcp.publicBridgeStatus == PublicBridgeStatus.LIVE_PUBLIC -> "PUBLIC MCP LIVE • ${mcp.totalToolCalls} calls"
+                    mcp.publicBridgeStatus == PublicBridgeStatus.CONNECTING -> "CONNECTING PUBLIC MCP…"
+                    mcp.hasPublicGateway -> "RECONNECTING PUBLIC MCP…"
+                    else -> "SET PUBLIC MCP URL"
                 }
                 OrionOverlayBus.updateState {
                     it.copy(
@@ -375,7 +384,7 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                         selectedModelDisplay = mcp.lastConnectedClient,
                         activeProviderId = "MCP",
                         serverThreadPointer = "Scope: ${mcp.scopeDisplayLabel}",
-                        chatHistoryPolicyLabel = "Bridge Only • Zero In-App Chat • Zero Local DB",
+                        chatHistoryPolicyLabel = "Public HTTPS MCP • Zero In-App Chat • Zero Local DB",
                         taskStatusText = statusLabel,
                         lastMiniChatReply = mcp.lastStatusMessage,
                         isLoopActive = mcp.isRunning && !mcp.isPaused && !mcp.emergencyStopped,
@@ -397,6 +406,17 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /**
+     * Automatically keeps the outbound public MCP bridge service armed whenever
+     * onboarding is complete and Emergency Stop is not engaged.
+     */
+    fun ensureBridgeAutoStarted() {
+        if (mcpState.value.emergencyStopped) return
+        if (!mcpState.value.isRunning) {
+            OrionMcpServerService.startServer(appContext)
+        }
+    }
+
     fun toggleMcpServer() {
         if (mcpState.value.isRunning) {
             stopMcpServer()
@@ -411,12 +431,16 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         if (dockFloatingOrb && Settings.canDrawOverlays(appContext) && !overlayState.value.isRunning) {
             OrionOverlayService.startOverlay(appContext)
         }
-        _toastBanner.value = "ORION MCP Server starting on port ${userPreferences.value.mcpServerPort} (Zero AI API keys required)."
+        _toastBanner.value = if (userPreferences.value.mcpPublicTunnelUrl.isNotBlank()) {
+            "Connecting Orion to your public HTTPS MCP server."
+        } else {
+            "Bridge armed — add your public HTTPS MCP server URL to connect AI clients."
+        }
     }
 
     fun stopMcpServer() {
         OrionMcpServerService.stopServer(appContext)
-        _toastBanner.value = "ORION MCP Server stopped."
+        _toastBanner.value = "Orion bridge paused."
     }
 
     fun toggleMcpPauseResume() {
@@ -463,30 +487,79 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun revokeMcpClientSession(sessionId: String) {
+        OrionMcpStateBus.revokeSession(sessionId)
+        _toastBanner.value = "Disconnected MCP client session."
+    }
+
     fun revokeAllMcpOAuthSessions() {
         OrionMcpStateBus.revokeAllOAuthSessions()
-        _toastBanner.value = "Revoked all active OAuth 2.1 client tokens."
+        _toastBanner.value = "Revoked all active OAuth 2.1 client tokens and sessions."
     }
 
     fun clearMcpWireLogs() {
         OrionMcpStateBus.clearWireLogs()
     }
 
+    fun setMasterAutomationEnabled(enabled: Boolean) {
+        OrionMcpStateBus.setMasterAutomationEnabled(enabled)
+        _toastBanner.value = if (enabled) {
+            "Master automation switch enabled."
+        } else {
+            "Master automation disabled — all incoming tool requests are blocked."
+        }
+    }
+
+    fun setToolPermissionAllowed(toolName: String, allowed: Boolean) {
+        OrionMcpStateBus.setToolAllowed(toolName, allowed)
+        _toastBanner.value = if (allowed) {
+            "Tool permission enabled: $toolName"
+        } else {
+            "Tool permission revoked: $toolName"
+        }
+    }
+
+    fun clearAllLocalOperationalData() {
+        OrionMcpStateBus.clearAllLocalOperationalData()
+        OrionVisionStateHolder.purgeTemporaryScreenshots("Local operational data cleared by user.")
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                dao.clearAllAuditLogs()
+                dao.clearAllAgentSteps()
+                dao.clearAllAgentTasks()
+                dao.clearAllChatMessages()
+                dao.clearAllConversations()
+                dao.clearAllMemoryFacts()
+            }
+        }
+        _toastBanner.value = "Cleared all local logs, history, and cached screenshots."
+    }
+
     fun setWorkScopeEntireScreen() {
         viewModelScope.launch(Dispatchers.IO) {
-            prefsStore.setMcpWorkScope(scopeMode = "ENTIRE_SCREEN")
-            _toastBanner.value = "Work Scope: Entire Screen — AI connectors can work across any app."
+            runCatching {
+                prefsStore.setMcpWorkScope(scopeMode = "ENTIRE_SCREEN")
+            }.onSuccess {
+                _toastBanner.value = "Work Scope: Entire Screen — AI connectors can work across any app."
+            }.onFailure {
+                _toastBanner.value = "Could not save work scope preference."
+            }
         }
     }
 
     fun setWorkScopeSelectedApp(app: InstalledLaunchableApp, launchNow: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
-            prefsStore.setMcpWorkScope(
-                scopeMode = "SELECTED_APP",
-                targetAppPackage = app.packageName,
-                targetAppLabel = app.label
-            )
-            _toastBanner.value = "Pinned autonomous scope to ${app.label}."
+            runCatching {
+                prefsStore.setMcpWorkScope(
+                    scopeMode = "SELECTED_APP",
+                    targetAppPackage = app.packageName,
+                    targetAppLabel = app.label
+                )
+            }.onSuccess {
+                _toastBanner.value = "Pinned autonomous scope to ${app.label}."
+            }.onFailure {
+                _toastBanner.value = "Could not save work scope preference."
+            }
         }
         if (launchNow) {
             openInstalledApp(app.packageName, app.label)
@@ -561,32 +634,42 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     fun connectPublicWebsiteAndMcp(gatewayUrlInput: String, bridgeSecretInput: String? = null): String? {
         val normalized = OrionPublicRelayBridge.normalizePublicGatewayBaseUrl(gatewayUrlInput)
         if (normalized == null) {
-            val err = "Enter a valid public https:// gateway URL (for example https://orion-mcp.yourname.workers.dev or https://orion.open)."
+            val err = "Enter your deployed public https:// gateway URL (for example https://orion-gateway.yourname.workers.dev or https://your-service.run.app)."
             _toastBanner.value = err
             return err
         }
         viewModelScope.launch(Dispatchers.IO) {
-            if (bridgeSecretInput != null && bridgeSecretInput.isNotBlank()) {
-                OrionMcpServerService.savePublicBridgeSecret(credentialVault, bridgeSecretInput)
-                _hasPublicBridgeSecret.value = true
+            runCatching {
+                if (bridgeSecretInput != null && bridgeSecretInput.isNotBlank()) {
+                    OrionMcpServerService.savePublicBridgeSecret(credentialVault, bridgeSecretInput)
+                    _hasPublicBridgeSecret.value = true
+                }
+                val hostLabel = McpServerRuntimeState.extractDisplayHost(normalized)
+                prefsStore.setMcpAddressAndLink(
+                    addressName = hostLabel,
+                    publicTunnelUrl = normalized
+                )
+                prefsStore.setMcpPublicBridgeEnabled(true)
+            }.onSuccess {
+                OrionMcpStateBus.clearEmergencyStop()
+                OrionMcpServerService.startServer(appContext)
+                _toastBanner.value = "Connecting public HTTPS website & MCP server -> $normalized/"
+            }.onFailure {
+                _toastBanner.value = "Could not persist public bridge settings on this device."
             }
-            val hostLabel = McpServerRuntimeState.extractDisplayHost(normalized)
-            prefsStore.setMcpAddressAndLink(
-                addressName = hostLabel,
-                publicTunnelUrl = normalized
-            )
-            prefsStore.setMcpPublicBridgeEnabled(true)
-            OrionMcpStateBus.clearEmergencyStop()
-            OrionMcpServerService.startServer(appContext)
-            _toastBanner.value = "Connecting public HTTPS website & MCP server -> $normalized/"
         }
         return null
     }
 
     fun disconnectPublicWebsiteAndMcp() {
         viewModelScope.launch(Dispatchers.IO) {
-            prefsStore.setMcpPublicBridgeEnabled(false)
-            _toastBanner.value = "Disconnected public HTTPS cloud bridge."
+            runCatching {
+                prefsStore.setMcpPublicBridgeEnabled(false)
+            }.onSuccess {
+                _toastBanner.value = "Disconnected public HTTPS cloud bridge."
+            }.onFailure {
+                _toastBanner.value = "Could not update public bridge preference."
+            }
         }
     }
 
@@ -850,24 +933,34 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                 port = mcpState.value.port
             )
             val isPublicHttps = formatted.startsWith("https://", ignoreCase = true)
-            prefsStore.setMcpAddressAndLink(
-                addressName = if (trimmed.isEmpty()) "" else McpServerRuntimeState.extractDisplayHost(formatted),
-                publicTunnelUrl = if (isPublicHttps) formatted.removeSuffix("/mcp") else trimmed
-            )
-            if (isPublicHttps) {
-                prefsStore.setMcpPublicBridgeEnabled(true)
+            runCatching {
+                prefsStore.setMcpAddressAndLink(
+                    addressName = if (trimmed.isEmpty()) "" else McpServerRuntimeState.extractDisplayHost(formatted),
+                    publicTunnelUrl = if (isPublicHttps) formatted.removeSuffix("/mcp") else trimmed
+                )
+                if (isPublicHttps) {
+                    prefsStore.setMcpPublicBridgeEnabled(true)
+                }
+            }.onSuccess {
+                _toastBanner.value = "Updated Website & MCP link -> $formatted"
+            }.onFailure {
+                _toastBanner.value = "Could not persist MCP link setting."
             }
-            _toastBanner.value = "Updated Website & MCP link -> $formatted"
         }
         return null
     }
 
     fun resetMcpLinkToLocalIp() {
         viewModelScope.launch(Dispatchers.IO) {
-            prefsStore.setMcpPublicBridgeEnabled(false)
-            prefsStore.setMcpAddressAndLink(addressName = "", publicTunnelUrl = "")
-            val lan = "http://${mcpState.value.localLanIp}:${mcpState.value.port}/mcp"
-            _toastBanner.value = "Reset MCP link -> $lan"
+            runCatching {
+                prefsStore.setMcpPublicBridgeEnabled(false)
+                prefsStore.setMcpAddressAndLink(addressName = "", publicTunnelUrl = "")
+            }.onSuccess {
+                val lan = "http://${mcpState.value.localLanIp}:${mcpState.value.port}/mcp"
+                _toastBanner.value = "Reset MCP link -> $lan"
+            }.onFailure {
+                _toastBanner.value = "Could not reset MCP link setting."
+            }
         }
     }
 
@@ -892,18 +985,23 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
                 localLanIp = mcpState.value.localLanIp,
                 port = port
             )
-            prefsStore.setMcpServerConfiguration(
-                port = port,
-                addressName = if (trimmed.isEmpty()) "" else McpServerRuntimeState.extractDisplayHost(formatted),
-                publicTunnelUrl = trimmed,
-                requireApprovalForSensitive = requireApprovalForSensitive
-            )
-            prefsStore.setObservationPolicies(observationMode, retentionPolicy)
-            if (mcpState.value.isRunning && port != oldPort) {
-                OrionMcpServerService.stopServer(appContext)
-                OrionMcpServerService.startServer(appContext)
+            runCatching {
+                prefsStore.setMcpServerConfiguration(
+                    port = port,
+                    addressName = if (trimmed.isEmpty()) "" else McpServerRuntimeState.extractDisplayHost(formatted),
+                    publicTunnelUrl = trimmed,
+                    requireApprovalForSensitive = requireApprovalForSensitive
+                )
+                prefsStore.setObservationPolicies(observationMode, retentionPolicy)
+            }.onSuccess {
+                if (mcpState.value.isRunning && port != oldPort) {
+                    OrionMcpServerService.stopServer(appContext)
+                    OrionMcpServerService.startServer(appContext)
+                }
+                _toastBanner.value = "Saved MCP link -> $formatted (port $port)"
+            }.onFailure {
+                _toastBanner.value = "Could not save MCP settings on this device."
             }
-            _toastBanner.value = "Saved MCP link -> $formatted (port $port)"
         }
     }
 
@@ -1017,7 +1115,11 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setThemeMode(mode: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            prefsStore.setThemeMode(mode)
+            runCatching {
+                prefsStore.setThemeMode(mode)
+            }.onFailure {
+                _toastBanner.value = "Could not persist theme setting on this device."
+            }
         }
     }
 
@@ -1167,16 +1269,21 @@ class OrionAgentViewModel(application: Application) : AndroidViewModel(applicati
     fun setRequireApprovalForSensitive(required: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             val prefs = userPreferences.value
-            prefsStore.setMcpServerConfiguration(
-                port = prefs.mcpServerPort,
-                addressName = prefs.mcpAddressName,
-                publicTunnelUrl = prefs.mcpPublicTunnelUrl,
-                requireApprovalForSensitive = required
-            )
-            _toastBanner.value = if (required) {
-                "Approval gate enabled for sensitive device actions."
-            } else {
-                "Sensitive device actions follow Autonomy Level rules."
+            runCatching {
+                prefsStore.setMcpServerConfiguration(
+                    port = prefs.mcpServerPort,
+                    addressName = prefs.mcpAddressName,
+                    publicTunnelUrl = prefs.mcpPublicTunnelUrl,
+                    requireApprovalForSensitive = required
+                )
+            }.onSuccess {
+                _toastBanner.value = if (required) {
+                    "Approval gate enabled for sensitive device actions."
+                } else {
+                    "Sensitive device actions follow Autonomy Level rules."
+                }
+            }.onFailure {
+                _toastBanner.value = "Could not persist approval setting."
             }
         }
     }

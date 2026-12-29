@@ -130,7 +130,7 @@ fun AiConnectorSetupBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = if (isDarkSheet) Color(0xF212141A) else Color(0xF8FFFFFF),
+        containerColor = com.example.ui.theme.LocalOrionNeoColors.current.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
@@ -416,7 +416,7 @@ fun InstalledAppPickerBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = if (isDarkPicker) Color(0xF212141A) else Color(0xF8FFFFFF),
+        containerColor = com.example.ui.theme.LocalOrionNeoColors.current.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
@@ -550,10 +550,10 @@ fun McpServerSettingsBottomSheet(
     val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
     val inAppUpdate by viewModel.inAppUpdateState.collectAsStateWithLifecycle()
 
-    var portDraft by remember(prefs.mcpServerPort) { mutableStateOf(prefs.mcpServerPort.toString()) }
-    var tunnelUrlDraft by remember(prefs.mcpPublicTunnelUrl, prefs.mcpAddressName) {
-        mutableStateOf(prefs.mcpPublicTunnelUrl.ifBlank { prefs.mcpAddressName })
+    var tunnelUrlDraft by remember(prefs.mcpPublicTunnelUrl) {
+        mutableStateOf(prefs.mcpPublicTunnelUrl)
     }
+    var bridgeSecretDraft by remember { mutableStateOf("") }
     var requireApproval by remember(prefs.mcpRequireApprovalForSensitive) {
         mutableStateOf(prefs.mcpRequireApprovalForSensitive)
     }
@@ -564,12 +564,11 @@ fun McpServerSettingsBottomSheet(
         mutableStateOf(ScreenshotRetentionPolicy.fromCode(prefs.screenshotRetentionPolicy))
     }
 
-    val isDarkSettings = com.example.ui.theme.LocalOrionIsDark.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = if (isDarkSettings) Color(0xF212141A) else Color(0xF8FFFFFF),
+        containerColor = com.example.ui.theme.LocalOrionNeoColors.current.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
@@ -586,17 +585,23 @@ fun McpServerSettingsBottomSheet(
             ) {
                 Icon(Icons.Default.Hub, contentDescription = null, tint = OrionPrimaryCyan)
                 Text(
-                    text = "MCP Server & Tunnel Settings",
+                    text = "Public MCP Gateway",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
 
+            Text(
+                text = "External AI clients connect only through this public HTTPS MCP endpoint. Orion keeps an encrypted outbound WSS bridge active automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             OutlinedTextField(
                 value = tunnelUrlDraft,
                 onValueChange = { tunnelUrlDraft = it },
-                label = { Text("MCP Address Name or Public HTTPS Tunnel URL") },
-                placeholder = { Text("orion.open or https://your-device.trycloudflare.com") },
+                label = { Text("Public HTTPS MCP Gateway URL") },
+                placeholder = { Text("https://orion-gateway.yourname.workers.dev") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -611,9 +616,10 @@ fun McpServerSettingsBottomSheet(
             )
 
             OutlinedTextField(
-                value = portDraft,
-                onValueChange = { portDraft = it.filter { ch -> ch.isDigit() } },
-                label = { Text("Local MCP Server Port (1024–65535)") },
+                value = bridgeSecretDraft,
+                onValueChange = { bridgeSecretDraft = it },
+                label = { Text("Gateway Bridge Secret (optional)") },
+                placeholder = { Text("Leave blank to keep existing secret") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -624,7 +630,7 @@ fun McpServerSettingsBottomSheet(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("mcp_port_input")
+                    .testTag("mcp_bridge_secret_input")
             )
 
             Row(
@@ -700,9 +706,17 @@ fun McpServerSettingsBottomSheet(
 
             Button(
                 onClick = {
+                    val trimmedUrl = tunnelUrlDraft.trim()
+                    if (trimmedUrl.isNotEmpty()) {
+                        val err = viewModel.connectPublicWebsiteAndMcp(
+                            gatewayUrlInput = trimmedUrl,
+                            bridgeSecretInput = bridgeSecretDraft.takeIf { it.isNotBlank() }
+                        )
+                        if (err != null) return@Button
+                    }
                     viewModel.saveMcpServerSettings(
-                        portInput = portDraft,
-                        publicTunnelUrl = tunnelUrlDraft,
+                        portInput = prefs.mcpServerPort.toString(),
+                        publicTunnelUrl = trimmedUrl,
                         requireApprovalForSensitive = requireApproval,
                         observationMode = captureMode,
                         retentionPolicy = retentionPolicy
@@ -718,7 +732,7 @@ fun McpServerSettingsBottomSheet(
                     .fillMaxWidth()
                     .testTag("save_mcp_settings_button")
             ) {
-                Text("Save MCP Settings")
+                Text("Save & Connect Public MCP")
             }
 
             OutlinedButton(
@@ -867,7 +881,7 @@ fun OperationalAuditBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = if (isDarkAudit) Color(0xF212141A) else Color(0xF8FFFFFF),
+        containerColor = com.example.ui.theme.LocalOrionNeoColors.current.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(

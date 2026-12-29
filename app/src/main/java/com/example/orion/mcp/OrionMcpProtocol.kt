@@ -50,8 +50,10 @@ data class McpServerRuntimeState(
     val isRunning: Boolean = false,
     val isPaused: Boolean = false,
     val emergencyStopped: Boolean = false,
+    val masterAutomationEnabled: Boolean = true,
+    val revokedTools: Set<String> = emptySet(),
     val port: Int = 8765,
-    val addressName: String = "orion.open",
+    val addressName: String = "",
     val localLanIp: String = "127.0.0.1",
     val publicTunnelUrl: String = "",
     val publicBridgeEnabled: Boolean = false,
@@ -99,12 +101,29 @@ data class McpServerRuntimeState(
         get() = "$effectiveOriginUrl/.well-known/oauth-authorization-server"
     val oauthAuthorizeUrl: String
         get() = "$effectiveOriginUrl/oauth/authorize"
+    val hasPublicGateway: Boolean
+        get() {
+            val raw = publicTunnelUrl.trim()
+            if (raw.isEmpty() || validateAddressInput(raw) != null) return false
+            if (raw.startsWith("https://", ignoreCase = true)) return true
+            val host = raw.substringAfter("://", missingDelimiterValue = raw).substringBefore('/').lowercase()
+            return PUBLIC_TUNNEL_SUFFIXES.any { host.endsWith(it) }
+        }
+    val publicMcpEndpoint: String
+        get() {
+            if (!hasPublicGateway) return ""
+            return buildEffectiveConnectorUrl(
+                customAddressOrUrl = publicTunnelUrl.trim(),
+                localLanIp = localLanIp,
+                port = port
+            )
+        }
     val isPublicHttpsTunnel: Boolean
-        get() = effectiveConnectorUrl.startsWith("https://", ignoreCase = true)
+        get() = hasPublicGateway
     val isPublicBridgeLive: Boolean
         get() = publicBridgeStatus == PublicBridgeStatus.LIVE_PUBLIC
     val displayHostLabel: String
-        get() = extractDisplayHost(effectiveConnectorUrl).ifBlank { "$localLanIp:$port" }
+        get() = if (hasPublicGateway) extractDisplayHost(publicMcpEndpoint) else "Public MCP not set"
 
     companion object {
         private val PUBLIC_TUNNEL_SUFFIXES = listOf(
@@ -138,12 +157,12 @@ data class McpServerRuntimeState(
         }
 
         /**
-         * Validates a user-entered custom MCP address name (e.g., "orion.open", "http://Orion.open/mcp")
-         * or HTTPS URL. Returns null when valid, or an explanatory error message when invalid.
+         * Validates a user-entered public HTTPS gateway URL (e.g., "https://your-gateway.workers.dev")
+         * or domain name. Returns null when valid, or an explanatory error message when invalid.
          */
         fun validateAddressInput(raw: String): String? {
             val trimmed = raw.trim()
-            if (trimmed.isEmpty()) return null // Empty resets to local LAN IP
+            if (trimmed.isEmpty()) return null
             if (trimmed.any { it.isWhitespace() || it.isISOControl() }) {
                 return "Address cannot contain spaces or control characters."
             }
@@ -154,12 +173,12 @@ data class McpServerRuntimeState(
                 }
                 val hostPart = trimmed.substringAfter("://").substringBefore('/')
                 if (hostPart.isBlank() || hostPart.contains("..")) {
-                    return "Enter a valid hostname or domain (for example orion.open)."
+                    return "Enter a real deployed HTTPS domain (e.g. https://orion-gateway.your-domain.com)."
                 }
                 return null
             }
             if (trimmed.contains("..") || trimmed.startsWith(".") || trimmed.endsWith(".")) {
-                return "Enter a valid address name (for example orion.open)."
+                return "Enter a real deployed domain (e.g. orion-gateway.your-domain.com)."
             }
             val authority = trimmed.substringBefore('/')
             if (authority.contains(':')) {
@@ -171,7 +190,7 @@ data class McpServerRuntimeState(
             }
             val hostOnly = authority.substringBefore(':')
             val validHost = Regex("^[a-zA-Z0-9.-]{1,128}$").matches(hostOnly)
-            return if (validHost) null else "Use letters, numbers, dots, or hyphens (for example orion.open)."
+            return if (validHost) null else "Use letters, numbers, dots, or hyphens (e.g. orion-gateway.your-domain.com)."
         }
 
         fun buildEffectiveConnectorUrl(
@@ -233,6 +252,9 @@ object OrionMcpStateBus {
     var onClearSessionsRequested: (() -> Unit)? = null
 
     @Volatile
+    var onRevokeSessionRequested: ((String) -> Unit)? = null
+
+    @Volatile
     var onDisconnectPublicBridgeRequested: (() -> Unit)? = null
 
     fun update(transform: (McpServerRuntimeState) -> McpServerRuntimeState) {
@@ -257,12 +279,68 @@ object OrionMcpStateBus {
         _state.value = _state.value.copy(recentWireLogs = emptyList())
     }
 
+    fun setMasterAutomationEnabled(enabled: Boolean) {
+        if (!enabled) {
+            pendingDeferred?.complete(false)
+            pendingDeferred = null
+        }
+        _state.value = _state.value.copy(
+            masterAutomationEnabled = enabled,
+            pendingApproval = if (!enabled) null else _state.value.pendingApproval,
+            lastStatusMessage = if (enabled) {
+                "Master automation switch enabled."
+            } else {
+                "Master automation switch disabled — all tool requests are blocked."
+            }
+        )
+    }
+
+    fun setToolAllowed(toolName: String, allowed: Boolean) {
+        val clean = toolName.trim()
+        if (clean.isEmpty()) return
+        val next = if (allowed) {
+            _state.value.revokedTools - clean
+        } else {
+            _state.value.revokedTools + clean
+        }
+        _state.value = _state.value.copy(
+            revokedTools = next,
+            lastStatusMessage = if (allowed) {
+                "Re-enabled tool permission '$clean'."
+            } else {
+                "Revoked permission for tool '$clean'."
+            }
+        )
+    }
+
+    fun clearAllLocalOperationalData() {
+        _state.value = _state.value.copy(
+            totalToolCalls = 0,
+            recentCalls = emptyList(),
+            recentWireLogs = emptyList(),
+            lastStatusMessage = "Cleared all local operational metadata and wire logs."
+        )
+    }
+
+    fun revokeSession(sessionId: String) {
+        onRevokeSessionRequested?.invoke(sessionId)
+        val remaining = _state.value.connectedClients.filterNot { it.sessionId == sessionId }
+        _state.value = _state.value.copy(
+            connectedClients = remaining,
+            activeSessionsCount = remaining.size,
+            lastStatusMessage = "Revoked MCP client session ${sessionId.take(8)}…"
+        )
+    }
+
     fun revokeAllOAuthSessions() {
         onRevokeAllOAuthTokensRequested?.invoke()
+        onClearSessionsRequested?.invoke()
         _state.value = _state.value.copy(
+            activeSessionsCount = 0,
+            connectedClients = emptyList(),
             oauthActiveTokensCount = 0,
             oauthActiveClients = emptyList(),
-            lastStatusMessage = "Revoked all active OAuth 2.1 MCP client tokens."
+            lastStatusMessage = "Revoked all active OAuth 2.1 MCP client tokens and sessions."
         )
     }
 
@@ -535,6 +613,42 @@ class OrionMcpProtocolEngine(
                         methodSummary = "tools/call($toolName:stopped)"
                     )
                 }
+                if (!currentState.masterAutomationEnabled) {
+                    return RpcProcessResult(
+                        httpStatus = 200,
+                        responseJson = jsonRpcSuccess(
+                            id,
+                            mapOf(
+                                "isError" to true,
+                                "content" to listOf(
+                                    mapOf(
+                                        "type" to "text",
+                                        "text" to "BLOCKED: Master automation switch is turned off on Orion. Re-enable it in Security Center before invoking tools."
+                                    )
+                                )
+                            )
+                        ),
+                        methodSummary = "tools/call($toolName:master_off)"
+                    )
+                }
+                if (toolName in currentState.revokedTools) {
+                    return RpcProcessResult(
+                        httpStatus = 200,
+                        responseJson = jsonRpcSuccess(
+                            id,
+                            mapOf(
+                                "isError" to true,
+                                "content" to listOf(
+                                    mapOf(
+                                        "type" to "text",
+                                        "text" to "PERMISSION_DENIED: Permission for tool '$toolName' has been revoked by the device owner."
+                                    )
+                                )
+                            )
+                        ),
+                        methodSummary = "tools/call($toolName:revoked)"
+                    )
+                }
                 if (currentState.isPaused) {
                     return RpcProcessResult(
                         httpStatus = 200,
@@ -664,6 +778,7 @@ class OrionMcpProtocolEngine(
         const val LATEST_PROTOCOL_VERSION = "2025-06-18"
 
         val SUPPORTED_PROTOCOL_VERSIONS = setOf(
+            "2025-11-25",
             "2025-06-18",
             "2025-03-26",
             "2024-11-05"
@@ -671,6 +786,7 @@ class OrionMcpProtocolEngine(
 
         fun negotiateProtocolVersion(requested: String): String = when {
             requested in SUPPORTED_PROTOCOL_VERSIONS -> requested
+            requested.startsWith("2025-11") -> "2025-11-25"
             requested.startsWith("2025-06") -> "2025-06-18"
             requested.startsWith("2025-") -> "2025-03-26"
             requested.startsWith("2024-") -> "2024-11-05"

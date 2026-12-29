@@ -84,7 +84,7 @@ fun OrionSettingsHubScreen(
     onOpenConnections: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenMcpSettingsSheet: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current

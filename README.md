@@ -1,59 +1,62 @@
-# PROJECT ORION — The AI-to-Android-to-Google-Colab Bridge
+# Orion by Nirexion — AI Device Automation Platform (MCP)
 
-**ORION** (`com.nirexion.orion`) is a native Android computer-use bridge built with **Kotlin**, **Jetpack Compose**, **Android AccessibilityService**, **MediaProjection**, **ML Kit OCR**, **Room (operational state only)**, **DataStore**, and **AndroidKeyStore AES-256-GCM**.
+**Orion** (`com.nirexion.orion`) is a native Android MCP device automation platform and cloud relay gateway. Compatible external AI assistants (**ChatGPT**, **Gemini**, **Claude**, and other MCP clients) discover and invoke authorized Android device tools over **Streamable HTTP** and **OAuth 2.1**.
 
-ORION is the eyes, hands, and communication bridge — your selected AI provider (with **ChatGPT / OpenAI API** as primary) remains the brain and source of conversation history.
-
-Core bridge loop:
-**`OBSERVE → SEND OBSERVATION TO SELECTED AI → REASON → RECEIVE STRUCTURED ACTION → VALIDATE → EXECUTE → VERIFY → SEND RESULT TO SAME AI → CONTINUE`**
+> **Privacy-first architecture:** Orion is strictly a device capability provider — **not** an independent chatbot. The Android app requires **no login**, embeds **no LLM or API keys**, and stores **no cloud user data or conversation history**.
 
 ---
 
-## Modular Architecture
+## Repository Structure
 
-| Logical Module | Package / Implementation | Responsibility |
-| --- | --- | --- |
-| `provider-core` | `com.example.orion.bridge.ProviderCoreContracts` | Replaceable `AiProviderAdapter` interface, structured JSON action schema, observation modes, retention policies, and 3-state conversation ownership model. |
-| `openai-adapter` | `com.example.orion.bridge.OpenAiResponsesAdapter` | Primary ChatGPT / OpenAI adapter using the official **Responses API** (`/v1/responses`) with `previous_response_id` server-side continuity, multimodal `input_image`, `execute_android_action` tool calling, SSE streaming, and 401/429 handling. |
-| `gemini-adapter` | `com.example.orion.bridge.GeminiMultimodalAdapter` | Google Gemini multimodal REST adapter (`inline_data` JPEG + structured JSON) plus Anthropic Claude and Local Ollama/vLLM adapters. |
-| `conversation-bridge` & `session-manager` | `com.example.orion.bridge.ConversationBridgeManager` | Preserves opaque `providerConversationId` / `lastProviderResponseId` across turns & app restarts (zero local chat transcripts), never silently switches providers, and supports explicit **ChatGPT Android App Handoff**. |
-| `screen-observer` | `com.example.vision.OrionVisionService` & `OrionVisionSubsystem` | Explicit user-authorized `MediaProjection` + live JPEG preview + ML Kit OCR + 4 observation modes + temporary retention auto-purge + automatic auth-screen suppression. |
-| `accessibility-engine` | `com.example.orion.accessibility.OrionAccessibilityService` | Verified node tap, long-press, swipe, scroll, text input, select text, copy/paste, global navigation, password redaction, and CAPTCHA/MFA detection. |
-| `action-validator` & `action-executor` | `com.example.orion.engines.OrionActionValidator` & `OrionObservationAndExecutionEngines` | Blocks blind random taps and destructive weight overwrites, enforces confirmation gates, executes official Android intents/accessibility actions, verifies screen diffs, and transparently marks `UNSUPPORTED` operations. |
-| `task-orchestrator` & `recovery-engine` | `com.example.orion.orchestrator.OrionTaskOrchestrator` | Bidirectional AI-controlled bridge loop, Room operational checkpoints, Pause/Resume, bounded retries, timeouts, and Emergency Stop. |
-| `spike-workflow` | `com.example.orion.spike.SpikeAutonomousWorkflow` | Ready-to-use **SPIKE LLM Development** mission (`SPIKE/teacher_student_v2/...`) and **Google Colab Verification Cell** mission via visible Colab UI automation. |
-| `orion-app` | `com.example.orion.ui.*` | 5-tab futuristic **ORION Bridge** UI: **Bridge**, **Vision**, **Automation**, **Activity**, **Settings**. |
+| Module | Path | Responsibility |
+| :--- | :--- | :--- |
+| **Android App** | `app/` | Kotlin + Jetpack Compose frontend (`Onboarding`, `Home`, `AI Connections`, `Device Control`, `Activity`, `Security Center`, `Settings`), Device Execution Engine, and on-device MCP server. |
+| **Cloud Backend** | `backend/` | Node.js 22 + TypeScript MCP server, OAuth 2.1 service, outbound device WebSocket relay, command router, security controls, audit metadata store, and Prometheus `/metrics`. |
+| **Edge Gateway** | `orion-cloud-gateway/` | Optional lightweight Cloudflare Workers / Node.js public HTTPS/WSS edge relay alternative. |
+| **Shared Contracts** | `contracts/` | Canonical tool schemas, risk tiers (`T0`/`T1`/`T2`), and protocol limits. |
+| **Infrastructure** | `infra/` | Separated `dev`/`prod` env templates, Cloud Run manifests & deploy/rollback scripts, monitoring dashboards/alerts, Android release tooling, backup/recovery runbook, and cost controls. |
+| **CI/CD** | `.github/workflows/` | Automated Android APK/AAB builds, backend CI + Docker build, security/secret scanning, and Cloud Run/edge deployments. |
 
 ---
 
-## Installation & First-Time Android Setup
+## Environment Templates (Never Commit Secrets)
 
-1. Download the raw, directly installable APK (**`Orion-release.apk`** or **`Orion-debug.apk`**, no `.zip` extraction required) from GitHub **Releases (`latest`)** or the GitHub Actions **Artifacts** panel, and install it on your Android device (Android 8.0+ / API 26+).
-2. Open **Settings → AI Provider & Keystore Vault**:
-   - Select **ChatGPT / OpenAI API** (primary default) or **Google Gemini / Claude / Local Ollama**.
-   - Choose **Provider API Conversation** (uses official OpenAI Responses `previous_response_id` server-side state) or **ChatGPT App Handoff** (explicit handoff into your installed ChatGPT Android app).
-   - Enter your API key (encrypted via AndroidKeyStore AES-256-GCM) and tap **Save Provider**.
-3. Under **Permissions & Session Controls**:
-   - Enable **Accessibility Automation Service** (opens official Android Accessibility Settings → enable **Orion**).
-   - Optionally grant **Floating Overlay** for instant Emergency Stop over Google Colab, and **Notifications**.
-4. Open **Vision** and tap **Authorize Capture** to grant explicit `MediaProjection` screen capture, select your preferred **Observation Mode** (default: `After Action`) and **Retention Policy** (default: `Delete Immediately After Send`).
-5. On **Bridge**, tap **Send Screen to AI** to verify live multimodal observation, or open **Automation** to run the live AI-controlled loop, **SPIKE**, or **Colab Test Cell**.
+- Android root: `.env.example`
+- Backend local: `backend/.env.example`
+- Dev environment: `infra/environments/dev.env.example`
+- Prod environment: `infra/environments/prod.env.example`
+- Android signing template: `infra/android/signing.env.example`
 
-See [SECURITY.md](SECURITY.md) for the complete security, privacy, and approval model.
+Copy templates locally into ignored `.env` files. In CI/CD and Cloud Run, inject real secrets via **GitHub Actions Secrets** and **Google Secret Manager**.
 
 ---
 
-## Reproducible APK Builds & Automated Tests
+## Quick Start
 
-### GitHub Actions CI/CD (`.github/workflows/android-build.yml`)
-- Runs automatically on `push`, `pull_request`, and manual `workflow_dispatch`.
-- Uses Node 24-native actions (`actions/checkout@v5`, `actions/setup-java@v5` with JDK 21, `gradle/actions/setup-gradle@v5`, `actions/upload-artifact@v7` with `archive: false`) and modern `sdkmanager` (API 36 & 36.1).
-- Outputs direct, unzipped **`Orion-debug.apk`** and **`Orion-release.apk`** files (no `.zip` wrapper) in both the **Actions Artifacts** list and the repository **Releases (`latest`)** page.
-
-### Local Gradle Build & Acceptance Tests
+### Backend (Node.js 22 + TypeScript)
 ```bash
-# Requires JDK 21 and Android SDK (platforms;android-36 / android-36.1)
+cp infra/environments/dev.env.example backend/.env
+npm --prefix backend ci
+npm --prefix backend run typecheck
+npm --prefix backend run build
+npm --prefix backend test
+npm --prefix backend start
+```
+
+### Android (JDK 21 + Android SDK 36)
+```bash
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
 ./gradlew :app:assembleRelease
+./gradlew :app:bundleRelease
 ```
+
+---
+
+## Documentation
+
+- [DEPLOYMENT.md](DEPLOYMENT.md) — End-to-end Cloud Run, HTTPS, secrets, database, Android release, monitoring & rollback guide.
+- [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md) — Pre-launch production readiness checklist.
+- [SECURITY_AUDIT_REPORT.md](SECURITY_AUDIT_REPORT.md) — Security audit findings, verified protections, and unresolved risks.
+- [infra/cost-control/budget-and-sizing.md](infra/cost-control/budget-and-sizing.md) — Scale-to-zero sizing, budgets, and cleanup policies.
+- [infra/database/backup-recovery.md](infra/database/backup-recovery.md) — Backup, PITR, and disaster recovery runbook.

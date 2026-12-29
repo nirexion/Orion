@@ -798,7 +798,7 @@ fun OrionMinimalLauncherScreen(
                                 value = endpointDraft,
                                 onValueChange = { endpointDraft = it },
                                 label = { Text("Public HTTPS Website & Gateway URL") },
-                                placeholder = { Text("https://orion-mcp.yourname.workers.dev or https://orion.open") },
+                                placeholder = { Text("https://orion-gateway.yourname.workers.dev") },
                                 singleLine = true,
                                 isError = endpointValidationError != null,
                                 supportingText = {

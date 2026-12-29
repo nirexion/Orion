@@ -1,0 +1,49 @@
+name: Orion Security & Secret Scanning
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+  schedule:
+    - cron: "0 6 * * 1" # Weekly Monday 06:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  secret-and-file-hygiene:
+    name: Secret Pattern & Tracked File Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Block Tracked Secret Files & Private Keys
+        run: |
+          FORBIDDEN="$(git ls-files | grep -E '(^|/)\.env($|\.)|\.(jks|keystore|p12|pem|key)$|service-account.*\.json$' | grep -vE '(^|/)\.env\.example$' || true)"
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Forbidden secret/keystore files tracked in git:"
+            printf '%s\n' "$FORBIDDEN"
+            exit 1
+          fi
+          PRIVATE_KEY_HITS="$(git grep -nIE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!.github/workflows/security-scan.yml' ':!*.md' || true)"
+          if [ -n "$PRIVATE_KEY_HITS" ]; then
+            echo "::error::Potential private key material found in repository:"
+            printf '%s\n' "$PRIVATE_KEY_HITS"
+            exit 1
+          fi
+          echo "Secret and keystore hygiene check passed."
+
+  dependency-audit:
+    name: Backend Dependency Audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci --no-audit --no-fund
+      - run: npm audit --omit=dev --audit-level=high

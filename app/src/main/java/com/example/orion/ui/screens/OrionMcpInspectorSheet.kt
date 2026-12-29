@@ -148,12 +148,12 @@ fun OrionMcpInspectorBottomSheet(
         viewModel.showToast("Copied $label.")
     }
 
-    val isDarkInspector = com.example.ui.theme.LocalOrionIsDark.current
+    val neoInspector = com.example.ui.theme.LocalOrionNeoColors.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = if (isDarkInspector) Color(0xF212141A) else Color(0xF8FFFFFF),
+        containerColor = neoInspector.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(

@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "1.0.0",
+  "protocolVersion": 1,
+  "frameTypes": [
+    "command.dispatch",
+    "command.result",
+    "approval.request",
+    "approval.decision",
+    "policy.revoke",
+    "ping",
+    "pong"
+  ],
+  "limits": {
+    "defaultCommandTimeoutMs": 15000,
+    "approvalTtlMs": 120000,
+    "keepaliveIntervalMs": 45000,
+    "maxScreenTreeBytes": 24576,
+    "maxScreenTreeNodes": 120,
+    "maxReconnectBackoffMs": 60000
+  },
+  "errorCodes": [
+    "DEVICE_OFFLINE",
+    "COMMAND_TIMEOUT",
+    "PERMISSION_MISSING",
+    "ACCESSIBILITY_DISABLED",
+    "APP_DENYLISTED",
+    "TOOL_DISABLED_BY_USER",
+    "INVALID_ARGUMENTS",
+    "RATE_LIMITED",
+    "APPROVAL_REQUIRED",
+    "APPROVAL_EXPIRED",
+    "APPROVAL_DENIED",
+    "BRIDGE_KILLED",
+    "DEVICE_AUTH_FAILED"
+  ]
+}
